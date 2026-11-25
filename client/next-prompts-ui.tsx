@@ -208,7 +208,9 @@ function NextPromptsPopoverBody({
   const engineLabel = parsed?.success
     ? parsed.data.engine === "llm"
       ? `AI · ${parsed.data.model ?? "LLM"}`
-      : copy.engineLocal
+      : parsed.data.engine === "paseo"
+        ? `AI · ${parsed.data.model ?? "Paseo"}`
+        : copy.engineLocal
     : "";
 
   return (
@@ -597,7 +599,9 @@ export function NextPromptsTimelineRenderer({
   const badgeText =
     data.engine === "llm"
       ? `AI · ${data.model ?? "LLM"}`
-      : copy.engineLocal;
+      : data.engine === "paseo"
+        ? `AI · ${data.model ?? "Paseo"}`
+        : copy.engineLocal;
 
   return (
     <View
@@ -741,6 +745,7 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
   const [displayMode, setDisplayMode] = useState<NextPromptsDisplayMode>("composer");
   const [maxSuggestions, setMaxSuggestions] = useState(3);
   const [language, setLanguage] = useState<NextPromptsLanguage>("auto");
+  const [paseoProvider, setPaseoProvider] = useState("same");
   const [apiBaseUrl, setApiBaseUrl] = useState("https://api.openai.com/v1");
   const [model, setModel] = useState("gpt-4o-mini");
   const [apiKeyInput, setApiKeyInput] = useState("");
@@ -756,6 +761,7 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
     setDisplayMode(d.displayMode);
     setMaxSuggestions(d.maxSuggestions);
     setLanguage(d.language);
+    setPaseoProvider(d.paseoProvider);
     setApiBaseUrl(d.apiBaseUrl);
     setModel(d.model);
     setSkipBackgroundAgents(d.skipBackgroundAgents);
@@ -769,6 +775,7 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
         displayMode,
         maxSuggestions,
         language,
+        paseoProvider,
         apiBaseUrl,
         model,
         apiKey: apiKeyInput.trim() || undefined,
@@ -912,6 +919,7 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
             {(
               [
                 { id: "heuristic", label: copy.modeHeuristic },
+                { id: "paseo", label: copy.modePaseo },
                 { id: "llm", label: copy.modeLlm },
                 { id: "auto", label: copy.modeAuto },
               ] as const
@@ -944,10 +952,50 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
               • <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{copy.tipLocalPrefix}</Text>{copy.tipLocalBody}
             </Text>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, lineHeight: 17 }}>
+              • <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{copy.tipPaseoPrefix}</Text>{copy.tipPaseoBody}
+            </Text>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11.5, lineHeight: 17 }}>
               • <Text style={{ color: theme.colors.foreground, fontWeight: "600" }}>{copy.tipLlmPrefix}</Text>{copy.tipLlmBody}
             </Text>
           </View>
         </View>
+
+        {mode === "paseo" ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+              {copy.paseoProviderTitle}
+            </Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+              {["same", "codex", "claude", "antigravity", "cursor", "opencode", "copilot"].map((p) => (
+                <Pressable
+                  key={p}
+                  accessibilityRole="button"
+                  onPress={() => setPaseoProvider(p)}
+                  style={chipStyle(paseoProvider === p || (p === "same" && paseoProvider === "auto"))}
+                >
+                  <Text style={{ color: theme.colors.foreground, fontSize: 11.5 }}>
+                    {p === "same" ? copy.paseoProviderSame : p}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <TextInput
+              value={paseoProvider}
+              onChangeText={setPaseoProvider}
+              placeholder={copy.paseoProviderPlaceholder}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 8,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface0,
+                color: theme.colors.foreground,
+                fontSize: 12,
+              }}
+            />
+          </View>
+        ) : null}
 
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
           <View style={{ gap: 6 }}>
