@@ -1500,7 +1500,6 @@ async function runIsolatedPaseoHelper(params: {
   try {
     const helper = await workspace.agents.create({
       background: true,
-      autoArchive: true,
       title: "Next Prompts Helper",
       metadata: { [HELPER_METADATA_KEY]: true },
       config: {
