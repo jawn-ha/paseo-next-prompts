@@ -1474,7 +1474,7 @@ function buildIsolatedHelperSuggestionPrompts(
  * Run a one-shot helper inside a neutral, empty plugin-data directory workspace
  * (never inside the user's code repository), and archive the workspace afterward.
  */
-async function runIsolatedPaseoHelper(params: {
+export async function runIsolatedPaseoHelper(params: {
   paseo: PaseoServerApi;
   provider: string;
   modeId?: string;
