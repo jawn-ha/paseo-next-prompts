@@ -3,7 +3,6 @@ import {
   clearComposerSuggestions,
   generateAndAppendNextPrompts,
   getPublicConfig,
-  isHelperAgent,
   isSessionDisabled,
   optimizeUserPrompt,
   savePublicConfig,
@@ -25,14 +24,12 @@ export default function contribute(server: PluginServerContext) {
   const processedTurns = new Set<string>();
 
   const removeBeforeHook = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
-    if (isHelperAgent(agent)) return;
     if (isSessionDisabled(agent)) return;
     if (agent.background && shouldSkipBackground()) return;
     await clearComposerSuggestions(paseo, agent.id);
   });
 
   const removeAfterHook = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
-    if (isHelperAgent(agent)) return;
     if (isSessionDisabled(agent)) return;
     if (outcome.kind === "canceled") return;
     if (agent.background && shouldSkipBackground()) return;

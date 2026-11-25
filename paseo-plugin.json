@@ -1,13 +1,13 @@
 {
   "id": "paseo-next-prompts",
   "name": "Next Prompts",
-  "description": "Codex-style automatic follow-up prompt suggestions after every agent turn, with both fast LLM and instant local engines.",
+  "description": "Automatic follow-up prompt suggestions after every agent turn, with a default offline local engine and optional tool-free Direct LLM API.",
   "icon": "assets/icon.png",
-  "media": ["assets/popover-en.png", "assets/settings-en.png"],
+  "media": ["assets/popover-en.png"],
   "translations": {
     "zh-CN": {
       "name": "Next Prompts（下一步提示词）",
-      "description": "类似 Codex 的任务完成后自动推荐下一步提示词，支持快模型预测与零配置本地智能建议双引擎，一键发送或填入输入框。"
+      "description": "每轮任务结束后自动推荐下一步提示词，默认零配置本地上下文引擎，并支持可选的无工具 Direct LLM API 直连。"
     }
   },
   "requirements": {

@@ -48,7 +48,7 @@ const en = {
   // Settings screen
   settingsHeading: "✨ Next Prompts",
   settingsSubtitle:
-    "Automatically suggests clickable follow-up prompts after every agent turn. Supports zero-key background sessions, fast Direct LLM APIs, and an instant local engine.",
+    "Automatically suggests clickable follow-up prompts after every agent turn. Uses an offline local engine by default, with optional tool-free Direct LLM API support.",
   generalBehavior: "General Behavior",
   autoSuggestOn: "✓ Auto-suggest after turn: ON",
   autoSuggestOff: "Auto-suggest after turn: OFF",
@@ -59,20 +59,16 @@ const en = {
   displayTimeline: "Timeline Card",
   displayBoth: "Both",
   generationMode: "Generation Mode",
-  modePaseo: "Background Session (Auto-Archive · Default)",
+  modeHeuristic: "Local Context (0ms · Default)",
   modeLlm: "Direct LLM API (Base URL / Key)",
-  modeAuto: "Auto (Direct LLM → Background Session → Local)",
-  modeHeuristic: "Local Context Only (0ms)",
-  tipTitle: "Tip: Background Session vs. Direct LLM API",
-  tipPaseoPrefix: "Background Session (Auto-Archive · Default)",
-  tipPaseoBody:
-    ": Zero extra API key — reuses your existing Paseo AI provider in a temporary background agent inside the current workspace (no new workspace created) and automatically archives it when done. Slightly slower (~5–15s) and may still appear in the underlying CLI's local history.",
+  modeAuto: "Auto (Direct LLM → Local)",
+  tipTitle: "Tip: Local Context vs. Direct LLM API",
+  tipLocalPrefix: "Local Context (0ms · Default)",
+  tipLocalBody:
+    ": Runs offline on the daemon host with zero API keys and never sends chat text or filenames to external providers.",
   tipLlmPrefix: "Direct LLM API (Base URL / Key)",
   tipLlmBody:
-    ": Sends a direct HTTP request to an OpenAI-compatible endpoint (OpenAI / DeepSeek / OpenRouter / local Ollama). Faster (~1–2s) and creates zero background sessions in Paseo or any CLI, but requires configuring a Base URL, Model, and API Key.",
-  paseoProviderTitle: "Paseo AI Provider (Temporary Background Session · Auto-Archived)",
-  paseoProviderAuto: "Auto (Match Agent)",
-  paseoProviderPlaceholder: "auto or provider / provider/model",
+    ": Sends a direct, tool-free HTTP chat-completion request only to the OpenAI-compatible endpoint you configure (OpenAI / DeepSeek / OpenRouter / local Ollama). Never spawns background agents.",
   suggestionsPerTurn: "Suggestions per turn",
   languageLabel: "Language (UI & Suggestions)",
   langAuto: "Auto",
@@ -80,7 +76,7 @@ const en = {
   langEn: "English",
   directLlmTitle: "Direct LLM API (OpenAI-Compatible / Ollama)",
   directLlmDesc:
-    "Calls the HTTP endpoint directly without spawning any Paseo background session. Stored keys are bound to each API Base URL; OPENAI_API_KEY is only used with https://api.openai.com, and local endpoints work without a key.",
+    "Makes a tool-free HTTP request directly to your configured endpoint without spawning any background agent. Stored keys are bound to each API Base URL; OPENAI_API_KEY is only used with https://api.openai.com, and local endpoints work without a key.",
   presetOllama: "Ollama (Local)",
   apiBaseUrl: "API Base URL",
   modelLabel: "Model",
@@ -147,7 +143,7 @@ const zh: Record<keyof typeof en, string> = {
   // Settings screen
   settingsHeading: "✨ Next Prompts",
   settingsSubtitle:
-    "每轮 Agent 回复结束后自动推荐可点击的下一步追问。支持零 Key 临时后台会话、高速直连 LLM API 与离线本地引擎。",
+    "每轮 Agent 回复结束后自动推荐可点击的下一步追问。默认使用离线本地上下文引擎，也支持可选的无工具 Direct LLM API 直连。",
   generalBehavior: "通用设置",
   autoSuggestOn: "✓ 回合结束后自动推荐：开",
   autoSuggestOff: "回合结束后自动推荐：关",
@@ -158,20 +154,16 @@ const zh: Record<keyof typeof en, string> = {
   displayTimeline: "时间线卡片",
   displayBoth: "两者都显示",
   generationMode: "生成模式",
-  modePaseo: "临时后台会话（自动归档 · 默认）",
+  modeHeuristic: "本地上下文引擎（0ms · 默认）",
   modeLlm: "LLM API 直连模式（Base URL / Key）",
-  modeAuto: "自动（API 直连 → 后台会话 → 本地）",
-  modeHeuristic: "仅本地上下文引擎（0ms）",
-  tipTitle: "提示：临时后台会话 vs. LLM API 直连模式",
-  tipPaseoPrefix: "临时后台会话（自动归档 · 默认）",
-  tipPaseoBody:
-    "：无需额外 API Key，直接复用你已配置的 Paseo AI Provider，在当前 Workspace 内创建隐藏后台 Agent 并在完成后自动归档（不新建 Workspace）。响应略慢（约 5–15 秒），底层 CLI 本地历史中可能留痕。",
+  modeAuto: "自动（API 直连 → 本地）",
+  tipTitle: "提示：本地上下文引擎 vs. LLM API 直连模式",
+  tipLocalPrefix: "本地上下文引擎（0ms · 默认）",
+  tipLocalBody:
+    "：无需 API Key、离线在守护进程本机运行，不会向外部服务商发送对话文本或文件名。",
   tipLlmPrefix: "LLM API 直连模式（Base URL / Key）",
   tipLlmBody:
-    "：直接通过 HTTP 请求 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）。响应更快（约 1–2 秒），在 Paseo 与底层 CLI 中完全不产生任何后台会话，但需要配置 Base URL、模型名与 API Key。",
-  paseoProviderTitle: "Paseo AI Provider（当前 Workspace 临时后台会话 · 自动归档）",
-  paseoProviderAuto: "自动（跟随当前会话）",
-  paseoProviderPlaceholder: "auto 或 provider / provider/model",
+    "：仅向你明确配置的 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）发起无工具 HTTP 文本请求，不创建任何后台 Agent。",
   suggestionsPerTurn: "每轮建议数量",
   languageLabel: "语言（界面与推荐内容）",
   langAuto: "自动 (Auto)",
@@ -179,7 +171,7 @@ const zh: Record<keyof typeof en, string> = {
   langEn: "English",
   directLlmTitle: "LLM API 直连配置（OpenAI 兼容 / Ollama）",
   directLlmDesc:
-    "直接通过 HTTP 调用模型接口，不创建任何 Paseo 后台会话。已保存的 Key 严格绑定到对应 API Base URL；环境变量 OPENAI_API_KEY 仅用于 https://api.openai.com，本地接口无需 Key 即可使用。",
+    "直接向你配置的接口发起无工具 HTTP 模型调用，不创建任何后台 Agent。已保存的 Key 严格绑定到对应 API Base URL；环境变量 OPENAI_API_KEY 仅用于 https://api.openai.com，本地接口无需 Key 即可使用。",
   presetOllama: "Ollama（本地）",
   apiBaseUrl: "API Base URL",
   modelLabel: "模型名称 (Model)",

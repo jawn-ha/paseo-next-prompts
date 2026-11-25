@@ -20,7 +20,6 @@ import {
 type PaseoServerApi = PluginHandlerContext["paseo"];
 
 export { COMPOSER_METADATA_KEY, SESSION_DISABLED_METADATA_KEY };
-export const HELPER_METADATA_KEY = "paseo-next-prompts-helper";
 
 const generationSeqByAgent = new Map<string, number>();
 
@@ -32,10 +31,6 @@ function bumpAgentGeneration(agentId: string): number {
 
 export function invalidateAgentGeneration(agentId: string): void {
   bumpAgentGeneration(agentId);
-}
-
-export function isHelperAgent(agent: { metadata?: Record<string, unknown> | null }): boolean {
-  return Boolean(agent.metadata?.[HELPER_METADATA_KEY]);
 }
 
 export function isSessionDisabled(agent: { metadata?: Record<string, unknown> | null }): boolean {
@@ -67,7 +62,6 @@ interface StoredConfig {
   displayMode: NextPromptsDisplayMode;
   maxSuggestions: number;
   language: NextPromptsLanguage;
-  paseoProvider: string;
   apiBaseUrl: string;
   model: string;
   apiKeysByEndpoint: Record<string, string>;
@@ -76,11 +70,10 @@ interface StoredConfig {
 
 const DEFAULT_CONFIG: StoredConfig = {
   enabled: true,
-  mode: "paseo",
+  mode: "heuristic",
   displayMode: "composer",
   maxSuggestions: 3,
   language: "auto",
-  paseoProvider: "auto",
   apiBaseUrl: "https://api.openai.com/v1",
   model: "gpt-4o-mini",
   apiKeysByEndpoint: {},
@@ -173,7 +166,7 @@ function loadConfig(): StoredConfig {
     return {
       enabled: typeof raw.enabled === "boolean" ? raw.enabled : DEFAULT_CONFIG.enabled,
       mode:
-        raw.mode === "auto" || raw.mode === "paseo" || raw.mode === "llm" || raw.mode === "heuristic"
+        raw.mode === "auto" || raw.mode === "llm" || raw.mode === "heuristic"
           ? raw.mode
           : DEFAULT_CONFIG.mode,
       displayMode:
@@ -188,10 +181,6 @@ function loadConfig(): StoredConfig {
         raw.language === "auto" || raw.language === "zh" || raw.language === "en"
           ? raw.language
           : DEFAULT_CONFIG.language,
-      paseoProvider:
-        typeof raw.paseoProvider === "string" && raw.paseoProvider.trim()
-          ? raw.paseoProvider.trim()
-          : DEFAULT_CONFIG.paseoProvider,
       apiBaseUrl,
       model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : DEFAULT_CONFIG.model,
       apiKeysByEndpoint,
@@ -249,7 +238,6 @@ function toPublicConfig(cfg: StoredConfig): NextPromptsConfigPublic {
     displayMode: cfg.displayMode,
     maxSuggestions: cfg.maxSuggestions,
     language: cfg.language,
-    paseoProvider: cfg.paseoProvider,
     apiBaseUrl: cfg.apiBaseUrl,
     model: cfg.model,
     hasApiKey: Boolean(effectiveKey),
@@ -271,9 +259,6 @@ export function savePublicConfig(
   if (input.displayMode) cfg.displayMode = input.displayMode;
   if (typeof input.maxSuggestions === "number") cfg.maxSuggestions = input.maxSuggestions;
   if (input.language) cfg.language = input.language;
-  if (typeof input.paseoProvider === "string" && input.paseoProvider.trim()) {
-    cfg.paseoProvider = input.paseoProvider.trim();
-  }
   if (typeof input.apiBaseUrl === "string" && input.apiBaseUrl.trim()) {
     const normalizedUrl = normalizeApiBaseUrl(input.apiBaseUrl);
     if (!normalizedUrl) {
@@ -623,9 +608,12 @@ function extractOffersFromReply(reply: string, lang: "zh" | "en"): string[] {
     for (const re of patterns) {
       let m: RegExpExecArray | null;
       while ((m = re.exec(tail)) !== null) {
-        const candidate = cleanSnippet(m[1] ?? "");
+        const candidate = cleanSnippet(m[1] ?? "")
+          .replace(/^(?:帮我|帮你|为你|替我|直接帮我|直接帮你)\s*/, "")
+          .replace(/[吗么呢]+$/, "")
+          .trim();
         if (candidate.length >= 4 && !/^(吗|么|呢|了|一下)$/.test(candidate)) {
-          results.push(candidate.replace(/[吗么呢]+$/, "").trim());
+          results.push(candidate);
         }
       }
     }
@@ -710,21 +698,129 @@ function extractConclusionSteps(reply: string): string[] {
   return Array.from(new Set(extracted)).slice(0, 4);
 }
 
-function extractMentionedFiles(snap: TurnSnapshot): string[] {
-  const files: string[] = [
-    ...snap.editedFiles,
-    ...snap.gitModifiedFiles,
-    ...snap.gitUntrackedFiles,
-  ];
+const DOMAIN_TLDS = new Set([
+  "com", "net", "org", "cn", "edu", "gov", "mil", "int", "info", "biz", "xyz",
+  "top", "site", "online", "club", "vip", "icu", "app", "dev", "me", "co",
+  "uk", "us", "de", "jp", "kr", "fr", "ru", "au", "ca", "hk", "tw", "sg",
+  "in", "tv", "cc", "gg", "ai", "io", "cloud", "tech", "store", "blog",
+  "live", "work", "pro", "pub", "link", "space", "fun", "lan", "local",
+  "internal", "localhost",
+]);
 
-  // Also grab backticked file paths from the assistant's reply
-  const matches = snap.assistantText.match(/`([a-zA-Z0-9_./-]+\.[a-zA-Z]{1,6})`/g) ?? [];
-  for (const m of matches) {
-    const f = m.slice(1, -1);
-    if (!f.startsWith("http") && f.length <= 80) files.push(f);
+const SOURCE_CODE_EXTENSIONS = new Set([
+  "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "java", "kt", "kts",
+  "swift", "c", "cc", "cpp", "h", "hpp", "cs", "rb", "php", "scala", "dart",
+  "vue", "svelte", "sql", "graphql", "gql", "proto", "lua", "ex", "exs",
+]);
+
+const CONFIG_SCRIPT_EXTENSIONS = new Set([
+  "yaml", "yml", "json", "jsonc", "toml", "ini", "conf", "cfg", "env",
+  "plist", "xml", "sh", "bash", "zsh", "fish", "ps1", "bat", "mk",
+  "gradle", "properties", "service", "dockerfile",
+]);
+
+const DOC_EXTENSIONS = new Set(["md", "mdx", "txt", "rst", "adoc", "log"]);
+
+function getFileExtension(candidate: string): string {
+  const clean = candidate.trim().replace(/#.*$/, "").replace(/\?.*$/, "");
+  if (!clean || clean.endsWith("/")) return "";
+  const base = path.basename(clean);
+  const dotIdx = base.lastIndexOf(".");
+  if (dotIdx <= 0 || dotIdx === base.length - 1) return "";
+  return base.slice(dotIdx + 1).toLowerCase();
+}
+
+function isLikelyDomainOrNonFile(token: string): boolean {
+  const clean = token.trim();
+  if (!clean || clean.length > 120) return true;
+  if (clean.endsWith("/")) return true;
+  if (/^[a-z]+:\/\//i.test(clean)) return true;
+  // IPv4 or version numbers like 127.0.0.1 / v1.2.3
+  if (/^v?\d+(?:\.\d+)+$/i.test(clean)) return true;
+
+  const ext = getFileExtension(clean);
+  if (!ext) return true;
+  if (DOMAIN_TLDS.has(ext)) return true;
+
+  // Reject bare domain-like ".sh" hosts (e.g. paseo.sh) unless it looks like a script path or script name
+  if (ext === "sh" && !clean.includes("/") && !clean.includes("-") && !clean.includes("_") && /^[a-z0-9]+\.sh$/i.test(clean)) {
+    return true;
   }
 
-  return Array.from(new Set(files.map((f) => path.basename(f)))).slice(0, 4);
+  return (
+    !SOURCE_CODE_EXTENSIONS.has(ext) &&
+    !CONFIG_SCRIPT_EXTENSIONS.has(ext) &&
+    !DOC_EXTENSIONS.has(ext)
+  );
+}
+
+interface ExtractedFiles {
+  editedCodeFiles: string[];
+  editedConfigFiles: string[];
+  mentionedCodeFiles: string[];
+  mentionedConfigFiles: string[];
+  allRelevantFiles: string[];
+  gitFileCount: number;
+}
+
+export function extractRelevantFiles(snap: TurnSnapshot): ExtractedFiles {
+  const pushValid = (rawList: string[], target: string[]) => {
+    for (const raw of rawList) {
+      if (!raw || typeof raw !== "string") continue;
+      const cleaned = raw.trim().replace(/^file:\/\//i, "").replace(/#.*$/, "");
+      if (isLikelyDomainOrNonFile(cleaned)) continue;
+      const base = path.basename(cleaned);
+      if (base && !target.includes(base)) target.push(base);
+    }
+  };
+
+  // 1. Files actually edited/written by tools in THIS turn
+  const editedAll: string[] = [];
+  pushValid(snap.editedFiles, editedAll);
+
+  // 2. Files explicitly referenced in the assistant's reply (both markdown links and backticks)
+  const replyRawCandidates: string[] = [];
+  const mdLinkRe = /\[([^\]]+)\]\(([^)]+)\)/g;
+  let linkMatch: RegExpExecArray | null;
+  while ((linkMatch = mdLinkRe.exec(snap.assistantText)) !== null) {
+    const label = (linkMatch[1] ?? "").trim();
+    const href = (linkMatch[2] ?? "").trim();
+    if (/^https?:\/\//i.test(href)) continue;
+    if (label) replyRawCandidates.push(label);
+    if (href) replyRawCandidates.push(href);
+  }
+
+  const backtickMatches = snap.assistantText.match(/`([a-zA-Z0-9_./-]+\.[a-zA-Z0-9]{1,10})`/g) ?? [];
+  for (const m of backtickMatches) {
+    replyRawCandidates.push(m.slice(1, -1));
+  }
+
+  const mentionedAll: string[] = [];
+  pushValid(replyRawCandidates, mentionedAll);
+
+  const isSource = (f: string) => SOURCE_CODE_EXTENSIONS.has(getFileExtension(f));
+  const isConfigOrScript = (f: string) => CONFIG_SCRIPT_EXTENSIONS.has(getFileExtension(f));
+
+  const editedCodeFiles = editedAll.filter(isSource).slice(0, 4);
+  const editedConfigFiles = editedAll.filter(isConfigOrScript).slice(0, 4);
+  const mentionedCodeFiles = Array.from(new Set([...editedCodeFiles, ...mentionedAll.filter(isSource)])).slice(0, 4);
+  const mentionedConfigFiles = Array.from(
+    new Set([...editedConfigFiles, ...mentionedAll.filter(isConfigOrScript)]),
+  ).slice(0, 4);
+  const allRelevantFiles = Array.from(new Set([...editedAll, ...mentionedAll])).slice(0, 4);
+
+  // Only count real non-directory files from git status
+  const gitRealFiles: string[] = [];
+  pushValid([...snap.gitModifiedFiles, ...snap.gitUntrackedFiles], gitRealFiles);
+
+  return {
+    editedCodeFiles,
+    editedConfigFiles,
+    mentionedCodeFiles,
+    mentionedConfigFiles,
+    allRelevantFiles,
+    gitFileCount: gitRealFiles.length,
+  };
 }
 
 function extractMainTopic(snap: TurnSnapshot): string {
@@ -737,12 +833,12 @@ function extractMainTopic(snap: TurnSnapshot): string {
   return firstLine.length > 36 ? `${firstLine.slice(0, 35)}…` : firstLine;
 }
 
-function buildHeuristicSuggestions(
+export function buildHeuristicSuggestions(
   snap: TurnSnapshot,
   lang: "zh" | "en",
   maxCount: number,
   previousPrompts: string[] = [],
-): NextPromptItem[] {
+): { suggestions: NextPromptItem[]; highConfidence: boolean } {
   const candidates: NextPromptItem[] = [];
   const seenPrompts = new Set<string>();
   const pushCandidate = (label: string, prompt: string, reason?: string) => {
@@ -757,22 +853,40 @@ function buildHeuristicSuggestions(
     });
   };
 
-  const mentionedFiles = extractMentionedFiles(snap);
-  const codeFiles = mentionedFiles.filter((f) => !/\.(md|mdx|txt|rst|adoc|log)$/i.test(f));
-  const fileHint = (codeFiles.length > 0 ? codeFiles : mentionedFiles).slice(0, 3).join(", ");
+  const files = extractRelevantFiles(snap);
+  const isConfigHeavyReply =
+    files.editedCodeFiles.length === 0 &&
+    files.mentionedConfigFiles.length > 0 &&
+    files.mentionedConfigFiles.length >= files.mentionedCodeFiles.length;
+  const editedCodeHint = files.editedCodeFiles.slice(0, 3).join(", ");
+  const configHint = files.mentionedConfigFiles.slice(0, 3).join(", ");
+  const relevantHint = files.allRelevantFiles.slice(0, 3).join(", ");
   const topic = extractMainTopic(snap);
   const offers = extractOffersFromReply(snap.assistantText, lang);
   const steps = extractConclusionSteps(snap.assistantText);
   const mentionsError =
     snap.turnFailed ||
-    (!steps.length &&
-      snap.unresolvedFailedCommand !== null) ||
+    (!steps.length && snap.unresolvedFailedCommand !== null) ||
     (!steps.length &&
       /\b(error|failed|exception|traceback|panic|exit code [1-9])\b/i.test(snap.assistantText.slice(-600)) &&
-      !/全部通过|已通过|succeeded|预期拦截|expected/i.test(snap.assistantText.slice(-600)));
+      !/全部通过|已通过|succeeded|预期拦截|expected|自动恢复正常|恢复正常/i.test(snap.assistantText.slice(-600)));
   const mentionsTest =
-    /\b(test|jest|vitest|pytest|go test|typecheck|tsc)\b/i.test(snap.assistantText) ||
-    /单测|测试|类型检查/.test(snap.assistantText);
+    /\b(jest|vitest|pytest|go test|typecheck|tsc|unit test)\b/i.test(snap.assistantText) ||
+    /单测|单元测试|类型检查/.test(snap.assistantText);
+  const mentionsGitWorkflow =
+    files.editedCodeFiles.length > 0 ||
+    files.editedConfigFiles.length > 0 ||
+    /\b(git|commit|diff|branch|pr|pull request|merge)\b/i.test(`${snap.userText}\n${snap.assistantText.slice(-800)}`) ||
+    /提交|分支|合入|变动文件/.test(`${snap.userText}\n${snap.assistantText.slice(-800)}`);
+
+  const highConfidence =
+    Boolean(snap.turnFailed && snap.unresolvedFailedCommand) ||
+    steps.length > 0 ||
+    offers.length > 0 ||
+    snap.pendingTodos.length > 0 ||
+    mentionsError ||
+    files.editedCodeFiles.length > 0 ||
+    files.editedConfigFiles.length > 0;
 
   if (lang === "zh") {
     // 1. If the turn itself failed, prioritize fixing the failure
@@ -785,7 +899,7 @@ function buildHeuristicSuggestions(
       );
     }
 
-    // 2. Explicit next-step / conclusion items from the agent's final reply (highest priority when turn succeeded!)
+    // 2. Explicit next-step / conclusion items from the agent's final reply
     for (const step of steps.slice(0, 2)) {
       pushCandidate(
         step,
@@ -812,7 +926,7 @@ function buildHeuristicSuggestions(
       );
     }
 
-    // 5. Unresolved error fallback (only if no explicit next steps already explained the situation)
+    // 5. Unresolved error fallback
     if (!snap.turnFailed && mentionsError) {
       if (snap.unresolvedFailedCommand) {
         const cmd = snap.unresolvedFailedCommand;
@@ -824,59 +938,76 @@ function buildHeuristicSuggestions(
       } else {
         pushCandidate(
           "定位并修复上述报错",
-          `定位上一轮提到的报错根因${fileHint ? `（重点看 ${fileHint}）` : ""}并直接修复，然后重新验证通过。`,
+          `定位上一轮提到的报错根因${relevantHint ? `（重点看 ${relevantHint}）` : ""}并直接修复，然后重新验证通过。`,
           "本轮结尾存在未解决报错",
         );
       }
     }
 
-    // 5. File / git / topic-aware actions (also serves as pool for ↻ 换一批)
-    if (codeFiles.length > 0) {
+    // 6. Real code edits in THIS turn -> code verification & edge-case checks
+    if (files.editedCodeFiles.length > 0) {
       if (!mentionsTest) {
         pushCandidate(
-          `验证 ${codeFiles[0]} 改动`,
-          `针对 ${fileHint} 的改动运行类型检查与相关测试，确认边界场景无回归。`,
-          "已定位到相关代码文件改动",
+          `验证 ${files.editedCodeFiles[0]} 改动`,
+          `针对 ${editedCodeHint} 的改动运行类型检查与相关测试，确认边界场景无回归。`,
+          "本轮修改了代码文件",
         );
       }
       pushCandidate(
-        `排查 ${codeFiles[0]} 边界情况`,
-        `结合刚才的结论，检查 ${fileHint} 中的空值、异常流与并发边界情况，有隐患直接加固。`,
+        `排查 ${files.editedCodeFiles[0]} 边界情况`,
+        `结合刚才的改动，检查 ${editedCodeHint} 中的边界条件与异常处理，有隐患直接修复。`,
+        "本轮修改了代码文件",
+      );
+    } else if (isConfigHeavyReply) {
+      // 7. Config / script / ops reply -> verification & rollback/troubleshooting prompts
+      pushCandidate(
+        `验证 ${files.mentionedConfigFiles[0]} 配置生效`,
+        `帮我检查并验证 ${configHint} 当前是否已正常生效，确认没有报错或异常状态。`,
+        "本轮涉及配置或脚本文件",
+      );
+      pushCandidate(
+        "整理排障与回滚步骤",
+        `围绕刚才提到的 ${configHint}，整理一份简明的日常验证命令与出问题时的快速回滚步骤。`,
+        "本轮涉及配置或脚本文件",
       );
     }
 
-    if (snap.hasUncommittedChanges) {
-      const total = snap.gitModifiedFiles.length + snap.gitUntrackedFiles.length;
+    // 8. Only suggest git diff/commit when this turn actually touched files or discussed git
+    if (snap.hasUncommittedChanges && files.gitFileCount > 0 && mentionsGitWorkflow) {
       pushCandidate(
         "Review Diff 并提交",
-        `审查当前 ${total} 个未提交改动文件（${fileHint || "工作区"}），确认没有遗漏或调试代码后生成规范 commit message 并提交。`,
-        `工作区有 ${total} 个未提交改动`,
+        `审查当前 ${files.gitFileCount} 个未提交改动文件${relevantHint ? `（${relevantHint}）` : ""}，确认没有遗漏或调试代码后生成规范 commit message 并提交。`,
+        `工作区有 ${files.gitFileCount} 个未提交改动`,
       );
     }
 
     if (topic) {
+      if (!isConfigHeavyReply) {
+        pushCandidate(
+          "继续深入或直接落地",
+          `基于关于「${topic}」的当前结论，帮我继续推进下一步具体操作并验证结果。`,
+        );
+      }
       pushCandidate(
-        "按当前结论直接实现",
-        `基于关于「${topic}」的分析结论，直接帮我把具体代码改动实现出来并完成验证。`,
-      );
-      pushCandidate(
-        "梳理剩余风险与待办",
-        `围绕「${topic}」的当前结论，列出最关键的潜在风险、未覆盖场景和后续待办 Checklist。`,
+        "梳理注意事项与后续待办",
+        `围绕「${topic}」的当前结论，列出最关键的注意事项、潜在问题和后续检查清单。`,
       );
     } else {
       pushCandidate(
-        "把方案落地成代码",
-        "基于上面的分析结论，直接帮我把具体代码改动实现出来并做验证。",
+        "继续推进下一步",
+        "基于上面的结论，继续帮我执行下一步操作并验证结果。",
       );
       pushCandidate(
-        "检查边界与风险点",
-        "针对上面的结论，列出最容易踩坑的边界情况和潜在风险，并给出规避方案。",
+        "检查潜在风险点",
+        "针对上面的结论，列出最容易踩坑的地方和对应的规避或排查方式。",
       );
     }
-    pushCandidate(
-      "补充文档与使用说明",
-      `结合刚才关于${fileHint || "本轮改动"}的结论，补充或更新对应的注释/文档，方便后续维护。`,
-    );
+    if (relevantHint) {
+      pushCandidate(
+        "补充说明文档",
+        `结合刚才关于 ${relevantHint} 的结论，补充一份简明的维护说明或常用操作速查。`,
+      );
+    }
   } else {
     if (snap.turnFailed && snap.unresolvedFailedCommand) {
       const cmd = snap.unresolvedFailedCommand;
@@ -922,58 +1053,73 @@ function buildHeuristicSuggestions(
       } else {
         pushCandidate(
           "Fix the error & verify",
-          `Diagnose the root cause of the error above${fileHint ? ` (focus on ${fileHint})` : ""}, apply the fix, and re-verify.`,
+          `Diagnose the root cause of the error above${relevantHint ? ` (focus on ${relevantHint})` : ""}, apply the fix, and re-verify.`,
           "Detected unresolved error in the last turn",
         );
       }
     }
 
-    if (codeFiles.length > 0) {
+    if (files.editedCodeFiles.length > 0) {
       if (!mentionsTest) {
         pushCandidate(
-          `Test ${codeFiles[0]} changes`,
-          `Run typecheck and tests covering ${fileHint} to verify the recent changes and edge cases.`,
-          "Code files touched in this turn",
+          `Test ${files.editedCodeFiles[0]} changes`,
+          `Run typecheck and tests covering ${editedCodeHint} to verify the recent changes and edge cases.`,
+          "Code files edited in this turn",
         );
       }
       pushCandidate(
-        `Audit ${codeFiles[0]} edge cases`,
-        `Audit ${fileHint} for null safety, error handling, and edge cases based on the conclusion above, and harden anything fragile.`,
+        `Audit ${files.editedCodeFiles[0]} edge cases`,
+        `Audit ${editedCodeHint} for edge cases and error handling based on the changes above, and fix anything fragile.`,
+        "Code files edited in this turn",
+      );
+    } else if (isConfigHeavyReply) {
+      pushCandidate(
+        `Verify ${files.mentionedConfigFiles[0]}`,
+        `Check and verify that ${configHint} is active and working without errors.`,
+        "Config or script files mentioned",
+      );
+      pushCandidate(
+        "Summarize verification & rollback",
+        `Summarize quick verification checks and rollback steps for ${configHint}.`,
+        "Config or script files mentioned",
       );
     }
 
-    if (snap.hasUncommittedChanges) {
-      const total = snap.gitModifiedFiles.length + snap.gitUntrackedFiles.length;
+    if (snap.hasUncommittedChanges && files.gitFileCount > 0 && mentionsGitWorkflow) {
       pushCandidate(
         "Review diff & commit",
-        `Review all ${total} uncommitted file(s)${fileHint ? ` (${fileHint})` : ""} for bugs or leftover debug code, then create a clean commit.`,
-        `${total} uncommitted file(s)`,
+        `Review all ${files.gitFileCount} uncommitted file(s)${relevantHint ? ` (${relevantHint})` : ""} for bugs or leftover debug code, then create a clean commit.`,
+        `${files.gitFileCount} uncommitted file(s)`,
       );
     }
 
     if (topic) {
+      if (!isConfigHeavyReply) {
+        pushCandidate(
+          "Continue with next action",
+          `Based on the conclusion for "${topic}", proceed with the next concrete step and verify the result.`,
+        );
+      }
       pushCandidate(
-        "Implement the conclusion",
-        `Based on the conclusion for "${topic}", go ahead and implement the concrete code changes and verify them.`,
-      );
-      pushCandidate(
-        "List risks & remaining todos",
-        `For "${topic}", list the top edge cases, risks, and remaining action items in a concise checklist.`,
+        "List caveats & checklist",
+        `For "${topic}", list the key caveats, failure modes, and a concise verification checklist.`,
       );
     } else {
       pushCandidate(
-        "Implement the changes",
-        "Go ahead and implement the changes concluded above, then verify everything works cleanly.",
+        "Proceed with next step",
+        "Go ahead with the next concrete step based on the conclusion above, then verify the result.",
       );
       pushCandidate(
-        "Audit edge cases & trade-offs",
-        "Walk through potential edge cases, failure modes, and trade-offs of the conclusion above.",
+        "Check caveats & trade-offs",
+        "Walk through potential caveats, failure modes, and trade-offs of the conclusion above.",
       );
     }
-    pushCandidate(
-      "Update docs & comments",
-      `Update relevant docs or comments for ${fileHint || "these changes"} to reflect the latest behavior.`,
-    );
+    if (relevantHint) {
+      pushCandidate(
+        "Document quick reference",
+        `Write a concise maintenance note or quick-reference guide covering ${relevantHint}.`,
+      );
+    }
   }
 
   // If user clicked "↻ 换一批", prioritize fresh prompts that weren't just shown
@@ -982,10 +1128,13 @@ function buildHeuristicSuggestions(
   const recycled = candidates.filter((c) => prevSet.has(c.prompt.trim()));
   const ordered = [...fresh, ...recycled].slice(0, maxCount);
 
-  return ordered.map((item, idx) => ({
-    ...item,
-    id: `h-${idx + 1}`,
-  }));
+  return {
+    suggestions: ordered.map((item, idx) => ({
+      ...item,
+      id: `h-${idx + 1}`,
+    })),
+    highConfidence,
+  };
 }
 
 function parseJsonFromLlm(raw: string): NextPromptItem[] {
@@ -1132,231 +1281,6 @@ async function callLlmSuggestions(
   }
 }
 
-interface ProviderSnapshotEntryLite {
-  provider: string;
-  status?: string;
-  enabled?: boolean;
-  modes?: Array<{ id: string }>;
-  models?: Array<{ id: string; isDefault?: boolean; isSelectable?: boolean }>;
-}
-
-function pickFastModelId(
-  models: Array<{ id: string; isDefault?: boolean; isSelectable?: boolean }> | undefined,
-  preferredModel?: string | null,
-): string | null {
-  if (!Array.isArray(models) || models.length === 0) return null;
-  const selectable = models.filter((m) => m && typeof m.id === "string" && m.id.trim() && m.isSelectable !== false);
-  const pool = selectable.length > 0 ? selectable : models.filter((m) => m && typeof m.id === "string" && m.id.trim());
-  if (pool.length === 0) return null;
-
-  // Prefer direct fast/lightweight models first (flash / luna / mini / haiku / fast / lite)
-  const directFast = pool.find(
-    (m) => !m.id.includes("/") && /(flash|luna|mini|haiku|fast|lite|spark)/i.test(m.id),
-  );
-  if (directFast) return directFast.id;
-
-  const anyFast = pool.find((m) => /(flash|luna|mini|haiku|fast|lite|spark)/i.test(m.id));
-  if (anyFast) return anyFast.id;
-
-  const def = pool.find((m) => m.isDefault);
-  if (def) return def.id;
-
-  if (preferredModel) {
-    const match = pool.find((m) => m.id === preferredModel);
-    if (match) return match.id;
-  }
-
-  return pool[0].id;
-}
-
-async function resolveProviderModelString(
-  paseo: PaseoServerApi,
-  entry: ProviderSnapshotEntryLite,
-  cwd?: string | null,
-): Promise<{ provider: string; modeId?: string } | null> {
-  let models = entry.models;
-  if (!Array.isArray(models) || models.length === 0) {
-    try {
-      const res = await paseo.providers.listModels(entry.provider, cwd ? { cwd } : undefined);
-      const fetched = (res as any)?.models;
-      if (Array.isArray(fetched)) models = fetched;
-    } catch {}
-  }
-
-  const modelId = pickFastModelId(models);
-  if (!modelId) return null;
-
-  const ask = entry.modes?.find((m) => /^(ask|plan)$/i.test(m.id));
-  return {
-    provider: `${entry.provider}/${modelId}`,
-    modeId: ask?.id,
-  };
-}
-
-async function resolvePaseoProvider(
-  paseo: PaseoServerApi,
-  configuredProvider: string,
-  preferredProvider?: string | null,
-  cwd?: string | null,
-): Promise<{ provider: string; modeId?: string } | null> {
-  const custom = configuredProvider.trim();
-  // Already in "provider/model" format
-  if (custom && custom !== "auto" && custom !== "same" && custom.includes("/")) {
-    return { provider: custom };
-  }
-
-  let readyProviders: ProviderSnapshotEntryLite[] = [];
-  try {
-    const snap = await paseo.providers.snapshot(cwd ? { cwd } : undefined);
-    const rawList = (snap as any)?.entries ?? (snap as any)?.providers;
-    const list = Array.isArray(rawList) ? (rawList as ProviderSnapshotEntryLite[]) : [];
-    readyProviders = list.filter(
-      (p) => p.enabled !== false && (p.status === "ready" || p.status === "available" || !p.status),
-    );
-  } catch (err) {
-    console.warn("[paseo-next-prompts] providers.snapshot failed:", err instanceof Error ? err.message : String(err));
-    return null;
-  }
-
-  const findReady = (id: string) => readyProviders.find((p) => p.provider === id);
-
-  // User pinned a specific provider ID (without /model)
-  if (custom && custom !== "auto" && custom !== "same") {
-    const pinned = findReady(custom) ?? { provider: custom };
-    return resolveProviderModelString(paseo, pinned, cwd);
-  }
-
-  const candidateOrder: ProviderSnapshotEntryLite[] = [];
-  if (preferredProvider) {
-    const hit = findReady(preferredProvider);
-    if (hit) candidateOrder.push(hit);
-  }
-
-  const preferenceOrder = ["codex", "cursor", "claude", "opencode", "copilot"];
-  for (const id of preferenceOrder) {
-    const hit = findReady(id);
-    if (hit && !candidateOrder.some((c) => c.provider === hit.provider)) {
-      candidateOrder.push(hit);
-    }
-  }
-  for (const entry of readyProviders) {
-    if (!candidateOrder.some((c) => c.provider === entry.provider)) {
-      candidateOrder.push(entry);
-    }
-  }
-
-  for (const candidate of candidateOrder) {
-    const resolved = await resolveProviderModelString(paseo, candidate, cwd);
-    if (resolved) return resolved;
-  }
-
-  return null;
-}
-
-async function runPaseoHelperPrompt(params: {
-  paseo: PaseoServerApi;
-  provider: string;
-  modeId?: string;
-  cwd?: string | null;
-  workspaceId?: string | null;
-  systemPrompt: string;
-  prompt: string;
-  timeoutMs?: number;
-}): Promise<string> {
-  const baseCreateOptions = {
-    background: true,
-    autoArchive: true,
-    title: "Next Prompts Helper",
-    metadata: { [HELPER_METADATA_KEY]: true },
-    config: {
-      provider: params.provider,
-      ...(params.modeId ? { modeId: params.modeId } : {}),
-      systemPrompt: params.systemPrompt,
-    },
-    prompt: params.prompt,
-  };
-
-  let createdStandaloneWorkspace = false;
-  let helper;
-  if (params.workspaceId) {
-    try {
-      helper = await params.paseo.workspaces.ref(params.workspaceId).agents.create(baseCreateOptions);
-    } catch {
-      createdStandaloneWorkspace = true;
-      helper = await params.paseo.agents.create({
-        ...baseCreateOptions,
-        cwd: params.cwd || os.homedir(),
-      });
-    }
-  } else {
-    createdStandaloneWorkspace = true;
-    helper = await params.paseo.agents.create({
-      ...baseCreateOptions,
-      cwd: params.cwd || os.homedir(),
-    });
-  }
-
-  try {
-    const result = await helper.waitForFinish(params.timeoutMs ?? 28000);
-    if (result.status !== "idle") {
-      throw new Error(result.error || `Paseo helper ended with status: ${result.status}`);
-    }
-    const text = result.lastMessage?.trim();
-    if (!text) throw new Error("Paseo helper returned empty message");
-    return text;
-  } finally {
-    await helper.archive().catch(() => {});
-    if (createdStandaloneWorkspace) {
-      const helperWorkspaceId =
-        helper.workspaceId ??
-        helper.current()?.workspaceId ??
-        (await helper.refresh().catch(() => null))?.agent.workspaceId ??
-        null;
-      if (helperWorkspaceId && helperWorkspaceId !== params.workspaceId) {
-        await params.paseo.workspaces.archive(helperWorkspaceId).catch(() => {});
-      }
-    }
-  }
-}
-
-async function callPaseoAgentSuggestions(
-  paseo: PaseoServerApi,
-  cfg: StoredConfig,
-  snap: TurnSnapshot,
-  lang: "zh" | "en",
-  previousPrompts: string[] = [],
-): Promise<{ suggestions: NextPromptItem[]; provider: string }> {
-  const resolved = await resolvePaseoProvider(
-    paseo,
-    cfg.paseoProvider,
-    snap.resolvedProvider,
-    snap.resolvedCwd,
-  );
-  if (!resolved) {
-    throw new Error("No ready Paseo provider available");
-  }
-
-  const { systemPrompt, userPayload } = buildSuggestionPrompts(cfg, snap, lang, previousPrompts);
-  const fullPrompt =
-    "Based ONLY on the context below (do NOT run any tools, shell commands, or file reads), output ONLY the JSON object of next prompt suggestions:\n\n" +
-    userPayload;
-
-  const content = await runPaseoHelperPrompt({
-    paseo,
-    provider: resolved.provider,
-    modeId: resolved.modeId,
-    cwd: snap.resolvedCwd,
-    workspaceId: snap.resolvedWorkspaceId,
-    systemPrompt,
-    prompt: fullPrompt,
-    timeoutMs: 28000,
-  });
-
-  const parsed = parseJsonFromLlm(content).slice(0, cfg.maxSuggestions);
-  if (parsed.length === 0) throw new Error("Paseo provider returned no valid suggestions JSON");
-  return { suggestions: parsed, provider: resolved.provider };
-}
-
 export async function testLlmConnection() {
   const cfg = loadConfig();
   const start = Date.now();
@@ -1423,6 +1347,7 @@ async function publishSuggestions(params: {
   engine: NextPromptsEngine;
   model?: string;
   suggestions: NextPromptItem[];
+  autoPrefill?: boolean;
   composerOnly?: boolean;
   force?: boolean;
 }): Promise<void> {
@@ -1434,6 +1359,7 @@ async function publishSuggestions(params: {
     engine: params.engine,
     model: params.model,
     generatedAt: new Date().toISOString(),
+    autoPrefill: params.autoPrefill ?? true,
     suggestions: params.suggestions,
   };
 
@@ -1512,25 +1438,7 @@ export async function generateAndAppendNextPrompts(params: {
   const previousPrompts = params.previousPrompts ?? [];
   const resolvedTurnId = params.turnId || `manual-${Date.now()}`;
 
-  // 1. Heuristic-only mode
-  if (cfg.mode === "heuristic") {
-    const suggestions = buildHeuristicSuggestions(snap, lang, cfg.maxSuggestions, previousPrompts);
-    if (suggestions.length === 0) return { ok: false, engine: "heuristic", count: 0 };
-    if (generationSeqByAgent.get(params.agentId) !== mySeq) {
-      return { ok: false, engine: "heuristic", count: 0 };
-    }
-    await publishSuggestions({
-      paseo: params.paseo,
-      agentId: params.agentId,
-      cfg,
-      resolvedTurnId,
-      engine: "heuristic",
-      suggestions,
-    });
-    return { ok: true, engine: "heuristic", count: suggestions.length };
-  }
-
-  // 2. Direct OpenAI-compatible / Ollama LLM (fast, 1-2s)
+  // 1. Direct tool-free OpenAI-compatible / Ollama LLM (fast, 1-2s)
   if (cfg.mode === "llm" || (cfg.mode === "auto" && canUseDirectLlm(cfg))) {
     try {
       const suggestions = await callLlmSuggestions(cfg, snap, lang, previousPrompts);
@@ -1545,6 +1453,7 @@ export async function generateAndAppendNextPrompts(params: {
         engine: "llm",
         model: cfg.model,
         suggestions,
+        force: params.force,
       });
       return { ok: true, engine: "llm", model: cfg.model, count: suggestions.length };
     } catch (error) {
@@ -1557,84 +1466,38 @@ export async function generateAndAppendNextPrompts(params: {
           error: error instanceof Error ? error.message : String(error),
         };
       }
-      // In auto mode, continue to Paseo built-in provider below
+      // In auto mode, fall back to local heuristic suggestions below
     }
   }
 
-  // 3. Paseo Built-in Provider (zero extra API key needed!)
-  // For automatic turn-end in composer mode, publish context-aware heuristic immediately (0ms),
-  // then seamlessly upgrade metadata when the Paseo background agent finishes.
-  const heuristicSuggestions = buildHeuristicSuggestions(snap, lang, cfg.maxSuggestions, previousPrompts);
-  const shouldPublishProgressive =
-    !params.force &&
-    (cfg.mode === "paseo" || cfg.mode === "auto") &&
-    cfg.displayMode === "composer" &&
-    heuristicSuggestions.length > 0;
-
-  if (shouldPublishProgressive && generationSeqByAgent.get(params.agentId) === mySeq) {
-    await publishSuggestions({
-      paseo: params.paseo,
-      agentId: params.agentId,
-      cfg,
-      resolvedTurnId,
-      engine: "heuristic",
-      suggestions: heuristicSuggestions,
-      composerOnly: true,
-    });
+  // 2. Local context engine (default, offline, 0ms)
+  const { suggestions: heuristicSuggestions, highConfidence } = buildHeuristicSuggestions(
+    snap,
+    lang,
+    cfg.maxSuggestions,
+    previousPrompts,
+  );
+  if (heuristicSuggestions.length === 0) {
+    return { ok: false, engine: "heuristic", count: 0 };
   }
-
-  try {
-    const { suggestions, provider } = await callPaseoAgentSuggestions(
-      params.paseo,
-      cfg,
-      snap,
-      lang,
-      previousPrompts,
-    );
-    if (generationSeqByAgent.get(params.agentId) !== mySeq) {
-      return { ok: false, engine: "paseo", model: provider, count: 0 };
-    }
-    await publishSuggestions({
-      paseo: params.paseo,
-      agentId: params.agentId,
-      cfg,
-      resolvedTurnId,
-      engine: "paseo",
-      model: provider,
-      suggestions,
-    });
-    return { ok: true, engine: "paseo", model: provider, count: suggestions.length };
-  } catch (error) {
-    console.warn(
-      "[paseo-next-prompts] Paseo provider suggestion failed:",
-      error instanceof Error ? error.message : String(error),
-    );
-    if (cfg.mode === "paseo") {
-      return {
-        ok: false,
-        engine: "paseo",
-        count: 0,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
-
-    // Auto mode fallback: if we haven't already published heuristic, publish it now
-    if (!shouldPublishProgressive && heuristicSuggestions.length > 0 && generationSeqByAgent.get(params.agentId) === mySeq) {
-      await publishSuggestions({
-        paseo: params.paseo,
-        agentId: params.agentId,
-        cfg,
-        resolvedTurnId,
-        engine: "heuristic",
-        suggestions: heuristicSuggestions,
-      });
-    }
-    return {
-      ok: heuristicSuggestions.length > 0,
-      engine: "heuristic",
-      count: heuristicSuggestions.length,
-    };
+  if (generationSeqByAgent.get(params.agentId) !== mySeq) {
+    return { ok: false, engine: "heuristic", count: 0 };
   }
+  await publishSuggestions({
+    paseo: params.paseo,
+    agentId: params.agentId,
+    cfg,
+    resolvedTurnId,
+    engine: "heuristic",
+    suggestions: heuristicSuggestions,
+    autoPrefill: highConfidence,
+    force: params.force,
+  });
+  return {
+    ok: true,
+    engine: "heuristic",
+    count: heuristicSuggestions.length,
+  };
 }
 
 export async function clearComposerSuggestions(paseo: PaseoServerApi, agentId: string): Promise<void> {
@@ -1773,24 +1636,14 @@ export async function optimizeUserPrompt(params: {
   const lang = detectLanguage(cfg.language, draft, "");
 
   let resolvedCwd = params.cwd || null;
-  let resolvedProvider = params.provider || null;
-  let resolvedWorkspaceId: string | null = null;
   let recentAssistant = "";
   try {
-    const snap = await extractTurnSnapshot(params.paseo, params.agentId, null, resolvedCwd, resolvedProvider);
+    const snap = await extractTurnSnapshot(params.paseo, params.agentId, null, resolvedCwd, params.provider);
     if (snap) {
       recentAssistant = snap.assistantText.slice(-1200);
       resolvedCwd = snap.resolvedCwd || resolvedCwd;
-      resolvedProvider = snap.resolvedProvider || resolvedProvider;
-      resolvedWorkspaceId = snap.resolvedWorkspaceId || resolvedWorkspaceId;
     }
   } catch {}
-  if (!resolvedWorkspaceId) {
-    const refreshed = await params.paseo.agents.ref(params.agentId).refresh().catch(() => null);
-    if (refreshed?.agent?.workspaceId) {
-      resolvedWorkspaceId = refreshed.agent.workspaceId;
-    }
-  }
 
   const git = await readGitContext(resolvedCwd);
   const changedFiles = [...git.modified, ...git.untracked];
@@ -1813,40 +1666,6 @@ export async function optimizeUserPrompt(params: {
           optimized: draft,
           engine: "llm",
           model: cfg.model,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    }
-  }
-
-  if (cfg.mode === "paseo" || cfg.mode === "auto") {
-    try {
-      const resolved = await resolvePaseoProvider(
-        params.paseo,
-        cfg.paseoProvider,
-        resolvedProvider,
-        resolvedCwd,
-      );
-      if (resolved) {
-        const { systemPrompt, userPayload } = buildOptimizePrompts(draft, lang, ctxParts);
-        const optimized = await runPaseoHelperPrompt({
-          paseo: params.paseo,
-          provider: resolved.provider,
-          modeId: resolved.modeId,
-          cwd: resolvedCwd,
-          workspaceId: resolvedWorkspaceId,
-          systemPrompt,
-          prompt: `Rewrite this rough prompt (do NOT call any tools):\n\n${userPayload}`,
-          timeoutMs: 28000,
-        });
-        return { ok: true, optimized, engine: "paseo", model: resolved.provider };
-      }
-    } catch (error) {
-      if (cfg.mode === "paseo") {
-        return {
-          ok: false,
-          optimized: draft,
-          engine: "paseo",
           error: error instanceof Error ? error.message : String(error),
         };
       }

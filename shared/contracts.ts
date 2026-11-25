@@ -10,7 +10,7 @@ export const NextPromptItemSchema = z.object({
 
 export type NextPromptItem = z.infer<typeof NextPromptItemSchema>;
 
-export const NextPromptsEngineSchema = z.enum(["llm", "paseo", "heuristic"]);
+export const NextPromptsEngineSchema = z.enum(["llm", "heuristic"]);
 export type NextPromptsEngine = z.infer<typeof NextPromptsEngineSchema>;
 
 export const NextPromptsTimelineSchema = z.object({
@@ -18,12 +18,13 @@ export const NextPromptsTimelineSchema = z.object({
   engine: NextPromptsEngineSchema,
   model: z.string().optional(),
   generatedAt: z.string(),
+  autoPrefill: z.boolean().optional(),
   suggestions: z.array(NextPromptItemSchema),
 });
 
 export type NextPromptsTimelineData = z.infer<typeof NextPromptsTimelineSchema>;
 
-export const NextPromptsModeSchema = z.enum(["auto", "paseo", "llm", "heuristic"]);
+export const NextPromptsModeSchema = z.enum(["heuristic", "llm", "auto"]);
 export type NextPromptsMode = z.infer<typeof NextPromptsModeSchema>;
 
 export const NextPromptsDisplayModeSchema = z.enum(["composer", "timeline", "both"]);
@@ -38,7 +39,6 @@ export const NextPromptsConfigPublicSchema = z.object({
   displayMode: NextPromptsDisplayModeSchema,
   maxSuggestions: z.number().int().min(1).max(5),
   language: NextPromptsLanguageSchema,
-  paseoProvider: z.string(),
   apiBaseUrl: z.string(),
   model: z.string(),
   hasApiKey: z.boolean(),
@@ -62,7 +62,6 @@ export const saveNextPromptsConfigRpc = defineRpc({
     displayMode: NextPromptsDisplayModeSchema.optional(),
     maxSuggestions: z.number().int().min(1).max(5).optional(),
     language: NextPromptsLanguageSchema.optional(),
-    paseoProvider: z.string().trim().optional(),
     apiBaseUrl: z.string().trim().optional(),
     model: z.string().trim().optional(),
     apiKey: z.string().optional(),

@@ -87,7 +87,8 @@ export default function contribute(client: PluginClientContext) {
     const parsed = NextPromptsTimelineSchema.safeParse(rawMeta);
     if (!parsed.success || parsed.data.suggestions.length === 0) return;
 
-    const { turnId, generatedAt, suggestions } = parsed.data;
+    const { turnId, generatedAt, suggestions, autoPrefill } = parsed.data;
+    if (autoPrefill === false) return;
     const suggestionKey = `${turnId}:${generatedAt}`;
 
     // Auto-prefill the #1 suggestion into the chat input box if empty,

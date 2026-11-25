@@ -30,22 +30,15 @@
   <img src="./assets/popover-en.png" width="760" alt="Next Prompts Composer Popover" />
 </p>
 
-### 插件设置与生成模式
-支持在**临时后台会话（自动归档 · 默认）**与**LLM API 直连模式（Base URL / Key）**间自由切换，内置 OpenAI / DeepSeek / OpenRouter / 本地 Ollama 预设，支持 `Auto / 中文 / English` 实时语言切换。
-
-<p align="center">
-  <img src="./assets/settings-en.png" width="760" alt="Next Prompts Settings Screen" />
-</p>
-
 ---
 
 ## ✨ 核心特性
 
 - **严格回合结束后生效**：仅当 Agent 真正处于 `idle`、无进行中 turn、无待审批权限且已输出回复内容后才触发分析与自动预填。
-- **双 AI 模式 + 0ms 本地引擎**：
-  - **临时后台会话（自动归档 · 默认）**：零额外 API Key，直接复用你已配置的 Paseo AI Provider（Codex / Cursor / Claude / OpenCode / Copilot 等），在**当前 Workspace 内**创建隐藏后台 Agent 并在完成后自动归档（不新建 Workspace）。
-  - **LLM API 直连模式（Base URL / Key）**：直接通过 HTTP 调用任意 OpenAI 兼容接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama），响应更快（约 1–2 秒），且在 Paseo 与底层 CLI 中完全不产生任何后台会话。
-  - **本地上下文引擎（0ms）**：离线秒出，基于本轮报错、计划确认、修改文件与未提交 diff 生成建议。
+- **默认离线本地引擎 + 可选无工具 LLM API 直连**：
+  - **本地上下文引擎（0ms · 默认）**：离线秒出，基于本轮报错、计划确认、修改文件与未提交 diff 生成建议，零 API Key、无后台会话、不外发数据。
+  - **LLM API 直连模式（Base URL / Key）**：仅向你明确配置的 OpenAI 兼容 HTTP 接口（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）发送无工具 `/chat/completions` 请求，响应约 1–2 秒，不创建任何后台 Agent。
+  - **自动模式（API 直连 → 本地）**：当前端点已配置直连（或本地 Ollama）时优先直连，否则自动回退至本地上下文引擎。
 - **一键优化 Prompt**：在 `✨ Next` 弹窗、`/enhance <草稿>` 或 Command Center（`⌘K`）一键润色草稿，并支持 `↩ 撤销`。
 - **当前会话独立开关**：在 `✨ Next` 弹窗右上角可单独暂停/开启当前会话的自动推荐，不影响其他会话。
 - **完整中英文 i18n**：默认 `Auto` 自动跟随 Paseo 客户端语言，也可在设置页手动切换中文或英文并实时生效。
@@ -54,11 +47,11 @@
 
 ## ⚖️ 模式对比
 
-| 模式 | 配置成本 | 响应速度 | 后台会话 |
+| 模式 | 配置成本 | 响应速度 | 数据去向 |
 | :--- | :--- | :--- | :--- |
-| **临时后台会话（自动归档 · 默认）** | 零额外 Key（复用 Paseo Provider） | 约 5–15 秒（含 0ms 本地预览） | 在当前 Workspace 内运行并自动归档（不新建 Workspace，底层 CLI 本地历史可能留痕） |
-| **LLM API 直连模式（Base URL / Key）** | 需填 Base URL + 模型 + API Key（或本地 Ollama） | 约 1–2 秒 | 无（纯 HTTP 请求） |
-| **仅本地上下文引擎** | 无需配置（离线可用） | 0ms | 无 |
+| **本地上下文引擎（默认）** | 无需配置（离线可用） | 0ms | 仅留在本机，不外发 |
+| **LLM API 直连模式（Base URL / Key）** | 需填 Base URL + 模型 + API Key（或本地 Ollama） | 约 1–2 秒 | 仅通过无工具 HTTP 请求发往你配置的端点 |
+| **自动模式（API 直连 → 本地）** | 可选直连配置 | 约 1–2 秒或 0ms | 端点可用时发往所配端点，否则本地运行 |
 
 ---
 
