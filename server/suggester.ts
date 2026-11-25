@@ -1470,9 +1470,64 @@ function buildIsolatedHelperSuggestionPrompts(
   return { systemPrompt, userPayload };
 }
 
+const HELPER_AGENT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/;
+
+function findPaseoCliPath(): string | null {
+  const isExecFile = (p: string): boolean => {
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile()) return false;
+      fs.accessSync(p, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const configured = process.env.PASEO_CLI?.trim();
+  if (configured && isExecFile(configured)) return configured;
+
+  const binName = process.platform === "win32" ? "paseo.exe" : "paseo";
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    if (!dir) continue;
+    const candidate = path.join(dir, binName);
+    if (isExecFile(candidate)) return candidate;
+  }
+
+  for (const fallback of [
+    path.join(os.homedir(), ".local", "bin", binName),
+    "/opt/homebrew/bin/paseo",
+    "/usr/local/bin/paseo",
+  ]) {
+    if (isExecFile(fallback)) return fallback;
+  }
+
+  return null;
+}
+
+async function deleteHelperAgentViaCli(agentId: string): Promise<void> {
+  if (!HELPER_AGENT_ID_RE.test(agentId)) return;
+  const cliPath = findPaseoCliPath();
+  if (!cliPath) return;
+
+  const args = [
+    ...(process.env.PASEO_HOME ? ["--home", process.env.PASEO_HOME] : []),
+    "delete",
+    agentId,
+  ];
+
+  await new Promise<void>((resolve, reject) => {
+    execFile(cliPath, args, { timeout: 10_000, encoding: "utf8", env: process.env }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
 /**
  * Run a one-shot helper inside a neutral, empty plugin-data directory workspace
- * (never inside the user's code repository), and archive the workspace afterward.
+ * (never inside the user's code repository), archive the workspace, and hard-delete
+ * the helper agent record so it never lingers in archived lists.
  */
 export async function runIsolatedPaseoHelper(params: {
   paseo: PaseoServerApi;
@@ -1483,6 +1538,7 @@ export async function runIsolatedPaseoHelper(params: {
   systemPrompt: string;
   prompt: string;
   timeoutMs?: number;
+  deleteHelper?: (agentId: string) => Promise<void>;
 }): Promise<string> {
   const helperDir = getHelperWorkdir();
   fs.mkdirSync(helperDir, { recursive: true });
@@ -1497,6 +1553,7 @@ export async function runIsolatedPaseoHelper(params: {
     title: "Next Prompts Helper",
   });
 
+  let helperId: string | undefined;
   try {
     const helper = await workspace.agents.create({
       background: true,
@@ -1509,6 +1566,7 @@ export async function runIsolatedPaseoHelper(params: {
         systemPrompt: params.systemPrompt,
       },
     });
+    helperId = helper.id;
     const result = await helper.run(params.prompt, { timeoutMs: params.timeoutMs ?? 35_000 });
     if (result.status !== "idle") {
       throw new Error(result.error || `Paseo helper ended with status: ${result.status}`);
@@ -1517,7 +1575,20 @@ export async function runIsolatedPaseoHelper(params: {
     if (!text) throw new Error("Paseo helper returned empty message");
     return text;
   } finally {
-    await workspace.archive().catch(() => {});
+    const archiveResult = await workspace
+      .archive()
+      .catch((error: unknown) => ({
+        error: error instanceof Error ? error.message : String(error),
+      }));
+    if (!archiveResult?.error && helperId) {
+      const deleteFn = params.deleteHelper ?? deleteHelperAgentViaCli;
+      await deleteFn(helperId).catch((error: unknown) => {
+        console.warn(
+          `[paseo-next-prompts] Could not delete helper agent ${helperId}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    }
   }
 }
 
