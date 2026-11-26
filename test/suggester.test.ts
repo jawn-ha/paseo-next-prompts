@@ -1,21 +1,28 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
+  DEFAULT_HELPER_IDLE_TTL_MS,
+  DEFAULT_HELPER_MAX_TURNS,
   HELPER_METADATA_KEY,
   buildHeuristicSuggestions,
+  disposeHelperPool,
   extractRelevantFiles,
   generateAndAppendNextPrompts,
+  getHelperPoolStats,
   getHelperWorkdir,
   getPublicConfig,
   isLocalEndpoint,
   isOpenAiApiEndpoint,
+  normalizeApiBaseUrl,
   optimizeUserPrompt,
   runIsolatedPaseoHelper,
   savePublicConfig,
+  testLlmConnection,
 } from "../server/suggester";
 
 type PaseoServerApi = PluginHandlerContext["paseo"];
@@ -46,7 +53,8 @@ beforeEach(() => {
   delete process.env.PASEO_NEXT_PROMPTS_API_BASE_URL;
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await disposeHelperPool();
   for (const [k, v] of Object.entries(origEnv)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -55,9 +63,13 @@ afterEach(() => {
 });
 
 function createMockPaseo(options: {
-  runImpl?: (prompt: string, opts?: unknown) => Promise<{ status: string; lastMessage?: string; error?: string }>;
-  createAgentImpl?: (opts: Record<string, unknown>) => Promise<unknown>;
-  archiveImpl?: () => Promise<{ requestId: string; workspaceId: string; archivedAt: string | null; error: string | null }>;
+  runImpl?: (
+    prompt: string,
+    opts?: unknown,
+    agentId?: string,
+  ) => Promise<{ status: string; lastMessage?: string; error?: string }>;
+  createAgentImpl?: (opts: Record<string, unknown>, seq: number) => Promise<unknown>;
+  archiveImpl?: (workspaceId: string) => Promise<{ requestId: string; workspaceId: string; archivedAt: string | null; error: string | null }>;
   sourceProvider?: string;
   sourceModel?: string;
   providers?: Array<{
@@ -70,43 +82,57 @@ function createMockPaseo(options: {
 }) {
   const workspaceCreateCalls: Array<Record<string, unknown>> = [];
   const agentCreateCalls: Array<Record<string, unknown>> = [];
-  const workspaceArchiveCalls: number[] = [];
+  const workspaceArchiveCalls: string[] = [];
+  const runCalls: Array<{ agentId: string; prompt: string }> = [];
   const lifecycleOrder: string[] = [];
   const metadataUpdates: Array<Record<string, unknown>> = [];
+  let wsSeq = 0;
+  let agentSeq = 0;
 
-  const runFn =
-    options.runImpl ??
-    (async () => ({
-      status: "idle",
-      lastMessage: JSON.stringify({
-        suggestions: [
-          { label: "Run tests", prompt: "Run the test suite to verify the fix.", reason: "Confirm no regressions" },
-        ],
-      }),
-    }));
+  const defaultRun = async () => ({
+    status: "idle",
+    lastMessage: JSON.stringify({
+      suggestions: [
+        { label: "Run tests", prompt: "Run the test suite to verify the fix.", reason: "Confirm no regressions" },
+      ],
+    }),
+  });
 
-  const mockWorkspace = {
-    id: "wks_helper_test",
-    agents: {
-      create: async (createOpts: Record<string, unknown>) => {
-        agentCreateCalls.push(createOpts);
-        if (options.createAgentImpl) {
-          return options.createAgentImpl(createOpts);
-        }
-        return {
-          id: "agent_helper_test",
-          run: runFn,
-        };
+  const makeMockWorkspace = () => {
+    wsSeq += 1;
+    const wsId = wsSeq === 1 ? "wks_helper_test" : `wks_helper_test_${wsSeq}`;
+    return {
+      id: wsId,
+      agents: {
+        create: async (createOpts: Record<string, unknown>) => {
+          agentSeq += 1;
+          const seq = agentSeq;
+          const agentId = seq === 1 ? "agent_helper_test" : `agent_helper_test_${seq}`;
+          agentCreateCalls.push(createOpts);
+          if (options.createAgentImpl) {
+            return options.createAgentImpl(createOpts, seq);
+          }
+          return {
+            id: agentId,
+            run: async (prompt: string, runOpts?: unknown) => {
+              runCalls.push({ agentId, prompt });
+              if (options.runImpl) {
+                return options.runImpl(prompt, runOpts, agentId);
+              }
+              return defaultRun();
+            },
+          };
+        },
       },
-    },
-    archive: async () => {
-      workspaceArchiveCalls.push(Date.now());
-      lifecycleOrder.push("workspace.archive");
-      if (options.archiveImpl) {
-        return options.archiveImpl();
-      }
-      return { requestId: "req_1", workspaceId: "wks_helper_test", archivedAt: new Date().toISOString(), error: null };
-    },
+      archive: async () => {
+        workspaceArchiveCalls.push(wsId);
+        lifecycleOrder.push(`workspace.archive:${wsId}`);
+        if (options.archiveImpl) {
+          return options.archiveImpl(wsId);
+        }
+        return { requestId: `req_${wsId}`, workspaceId: wsId, archivedAt: new Date().toISOString(), error: null };
+      },
+    };
   };
 
   const sourceProvider = options.sourceProvider ?? "antigravity";
@@ -132,7 +158,7 @@ function createMockPaseo(options: {
     workspaces: {
       create: async (wsOpts: Record<string, unknown>) => {
         workspaceCreateCalls.push(wsOpts);
-        return mockWorkspace;
+        return makeMockWorkspace();
       },
     },
     providers: {
@@ -178,31 +204,53 @@ function createMockPaseo(options: {
     },
   } as unknown as PaseoServerApi;
 
-  return { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder, metadataUpdates };
+  return { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, runCalls, lifecycleOrder, metadataUpdates };
 }
 
-describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
-  it("archives workspace then hard-deletes helper and omits autoArchive on normal completion", async () => {
-    const { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
-      runImpl: async () => ({ status: "idle", lastMessage: "OK reply" }),
+describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
+  it("exposes sensible default rotation and idle TTL constants", () => {
+    assert.equal(DEFAULT_HELPER_MAX_TURNS >= 15 && DEFAULT_HELPER_MAX_TURNS <= 20, true);
+    assert.equal(DEFAULT_HELPER_IDLE_TTL_MS, 30 * 60 * 1000);
+  });
+
+  it("reuses one warm helper per (provider, model) across turns and disposes cleanly", async () => {
+    let callIdx = 0;
+    const { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, runCalls, lifecycleOrder } = createMockPaseo({
+      runImpl: async () => {
+        callIdx += 1;
+        return { status: "idle", lastMessage: `OK reply ${callIdx}` };
+      },
     });
     const deletedIds: string[] = [];
 
-    const text = await runIsolatedPaseoHelper({
+    const deleteHelper = async (id: string) => {
+      lifecycleOrder.push(`deleteHelper:${id}`);
+      deletedIds.push(id);
+    };
+
+    const first = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
       modeId: "plan",
       thinkingOptionId: "low",
       projectId: "prj_test",
-      systemPrompt: "System prompt",
-      prompt: "User prompt",
-      deleteHelper: async (id) => {
-        lifecycleOrder.push(`deleteHelper:${id}`);
-        deletedIds.push(id);
-      },
+      systemPrompt: "Task A instructions",
+      prompt: "User prompt A",
+      deleteHelper,
+    });
+    const second = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      modeId: "plan",
+      thinkingOptionId: "low",
+      projectId: "prj_other",
+      systemPrompt: "Task B instructions",
+      prompt: "User prompt B",
+      deleteHelper,
     });
 
-    assert.equal(text, "OK reply");
+    assert.equal(first, "OK reply 1");
+    assert.equal(second, "OK reply 2");
     assert.equal(workspaceCreateCalls.length, 1);
     assert.deepEqual(workspaceCreateCalls[0].source, {
       kind: "directory",
@@ -213,16 +261,243 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
 
     assert.equal(agentCreateCalls.length, 1);
     assert.equal("autoArchive" in agentCreateCalls[0], false);
-    assert.equal(agentCreateCalls[0].autoArchive, undefined);
     assert.equal(agentCreateCalls[0].background, true);
     assert.deepEqual(agentCreateCalls[0].metadata, { [HELPER_METADATA_KEY]: true });
 
+    assert.equal(runCalls.length, 2);
+    assert.equal(runCalls[0].agentId, "agent_helper_test");
+    assert.equal(runCalls[1].agentId, "agent_helper_test");
+    assert.match(runCalls[0].prompt, /Task A instructions/);
+    assert.match(runCalls[1].prompt, /Task B instructions/);
+
+    // Still warm in pool before TTL / maxTurns / dispose
+    assert.equal(workspaceArchiveCalls.length, 0);
+    assert.deepEqual(deletedIds, []);
+    assert.equal(getHelperPoolStats()[0]?.turnCount, 2);
+
+    await disposeHelperPool();
     assert.equal(workspaceArchiveCalls.length, 1);
     assert.deepEqual(deletedIds, ["agent_helper_test"]);
-    assert.deepEqual(lifecycleOrder, ["workspace.archive", "deleteHelper:agent_helper_test"]);
+    assert.deepEqual(lifecycleOrder, ["workspace.archive:wks_helper_test", "deleteHelper:agent_helper_test"]);
+    assert.equal(getHelperPoolStats().length, 0);
   });
 
-  it("archives workspace then hard-deletes helper and omits autoArchive when helper.run throws", async () => {
+  it("maintains separate pooled helpers for different (provider, model) keys", async () => {
+    const { paseo, workspaceCreateCalls, agentCreateCalls, runCalls } = createMockPaseo({
+      runImpl: async (_p, _o, agentId) => ({ status: "idle", lastMessage: `reply from ${agentId}` }),
+    });
+
+    const r1 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "P1",
+      deleteHelper: async () => {},
+    });
+    const r2 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "codex/gpt-5.4-mini",
+      systemPrompt: "Sys",
+      prompt: "P2",
+      deleteHelper: async () => {},
+    });
+    const r3 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "P3",
+      deleteHelper: async () => {},
+    });
+
+    assert.equal(workspaceCreateCalls.length, 2);
+    assert.equal(agentCreateCalls.length, 2);
+    assert.equal(r1, "reply from agent_helper_test");
+    assert.equal(r2, "reply from agent_helper_test_2");
+    assert.equal(r3, "reply from agent_helper_test");
+    assert.equal(runCalls.length, 3);
+  });
+
+  it("rotates (archives + deletes) helper automatically when maxTurns is reached", async () => {
+    const { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
+      runImpl: async (_p, _o, agentId) => ({ status: "idle", lastMessage: `ok:${agentId}` }),
+    });
+    const deletedIds: string[] = [];
+    const deleteHelper = async (id: string) => {
+      lifecycleOrder.push(`deleteHelper:${id}`);
+      deletedIds.push(id);
+    };
+
+    const r1 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Turn 1",
+      maxTurns: 2,
+      deleteHelper,
+    });
+    assert.equal(r1, "ok:agent_helper_test");
+    assert.equal(workspaceArchiveCalls.length, 0);
+
+    const r2 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Turn 2",
+      maxTurns: 2,
+      deleteHelper,
+    });
+    assert.equal(r2, "ok:agent_helper_test");
+    assert.equal(workspaceArchiveCalls.length, 1);
+    assert.deepEqual(deletedIds, ["agent_helper_test"]);
+
+    const r3 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Turn 3",
+      maxTurns: 2,
+      deleteHelper,
+    });
+    assert.equal(r3, "ok:agent_helper_test_2");
+    assert.equal(workspaceCreateCalls.length, 2);
+    assert.equal(agentCreateCalls.length, 2);
+  });
+
+  it("evicts idle helper after idleTtlMs and resets TTL on activity", async () => {
+    const { paseo, workspaceCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
+      runImpl: async (_p, _o, agentId) => ({ status: "idle", lastMessage: `ok:${agentId}` }),
+    });
+    const deletedIds: string[] = [];
+    const deleteHelper = async (id: string) => {
+      lifecycleOrder.push(`deleteHelper:${id}`);
+      deletedIds.push(id);
+    };
+
+    await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "First",
+      idleTtlMs: 60,
+      deleteHelper,
+    });
+
+    // Wait 30ms (< 60ms TTL) and touch again — should reuse and extend TTL
+    await new Promise((r) => setTimeout(r, 30));
+    await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Refresh",
+      idleTtlMs: 60,
+      deleteHelper,
+    });
+    assert.equal(workspaceCreateCalls.length, 1);
+    assert.equal(workspaceArchiveCalls.length, 0);
+
+    // Wait past 60ms TTL — should auto-archive and hard-delete
+    await new Promise((r) => setTimeout(r, 110));
+    assert.equal(workspaceArchiveCalls.length, 1);
+    assert.deepEqual(deletedIds, ["agent_helper_test"]);
+    assert.deepEqual(lifecycleOrder, ["workspace.archive:wks_helper_test", "deleteHelper:agent_helper_test"]);
+
+    // Subsequent call rebuilds a fresh helper
+    const r3 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "After TTL",
+      idleTtlMs: 60,
+      deleteHelper,
+    });
+    assert.equal(r3, "ok:agent_helper_test_2");
+    assert.equal(workspaceCreateCalls.length, 2);
+  });
+
+  it("serializes concurrent requests on the same pool key without overlapping runs", async () => {
+    let activeRuns = 0;
+    let maxConcurrentRuns = 0;
+    const events: string[] = [];
+
+    const { paseo, workspaceCreateCalls, agentCreateCalls } = createMockPaseo({
+      runImpl: async (prompt) => {
+        activeRuns += 1;
+        maxConcurrentRuns = Math.max(maxConcurrentRuns, activeRuns);
+        const tag = prompt.includes("REQ-1") ? "REQ-1" : "REQ-2";
+        events.push(`start:${tag}`);
+        await new Promise((r) => setTimeout(r, 35));
+        events.push(`end:${tag}`);
+        activeRuns -= 1;
+        return { status: "idle", lastMessage: `done:${tag}` };
+      },
+    });
+
+    const [r1, r2] = await Promise.all([
+      runIsolatedPaseoHelper({
+        paseo,
+        provider: "antigravity/gemini-4-neon",
+        systemPrompt: "Sys",
+        prompt: "REQ-1",
+        deleteHelper: async () => {},
+      }),
+      runIsolatedPaseoHelper({
+        paseo,
+        provider: "antigravity/gemini-4-neon",
+        systemPrompt: "Sys",
+        prompt: "REQ-2",
+        deleteHelper: async () => {},
+      }),
+    ]);
+
+    assert.equal(r1, "done:REQ-1");
+    assert.equal(r2, "done:REQ-2");
+    assert.equal(maxConcurrentRuns, 1);
+    assert.deepEqual(events, ["start:REQ-1", "end:REQ-1", "start:REQ-2", "end:REQ-2"]);
+    assert.equal(workspaceCreateCalls.length, 1);
+    assert.equal(agentCreateCalls.length, 1);
+  });
+
+  it("automatically retires and rebuilds once when a reused helper fails", async () => {
+    let attempts = 0;
+    const { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
+      runImpl: async (_p, _o, agentId) => {
+        attempts += 1;
+        if (attempts === 1) return { status: "idle", lastMessage: "warm ok" };
+        if (attempts === 2) throw new Error("ACP process exited unexpectedly");
+        return { status: "idle", lastMessage: `recovered on ${agentId}` };
+      },
+    });
+    const deletedIds: string[] = [];
+    const deleteHelper = async (id: string) => {
+      lifecycleOrder.push(`deleteHelper:${id}`);
+      deletedIds.push(id);
+    };
+
+    const r1 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Turn 1",
+      deleteHelper,
+    });
+    assert.equal(r1, "warm ok");
+
+    const r2 = await runIsolatedPaseoHelper({
+      paseo,
+      provider: "antigravity/gemini-4-neon",
+      systemPrompt: "Sys",
+      prompt: "Turn 2",
+      deleteHelper,
+    });
+    assert.equal(r2, "recovered on agent_helper_test_2");
+    assert.equal(workspaceCreateCalls.length, 2);
+    assert.equal(agentCreateCalls.length, 2);
+    assert.equal(workspaceArchiveCalls.length, 1);
+    assert.deepEqual(deletedIds, ["agent_helper_test"]);
+    assert.deepEqual(lifecycleOrder, ["workspace.archive:wks_helper_test", "deleteHelper:agent_helper_test"]);
+  });
+
+  it("retires fresh helper immediately when helper.run throws", async () => {
     const { paseo, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
       runImpl: async () => {
         throw new Error("Inference timed out");
@@ -249,10 +524,10 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
     assert.equal("autoArchive" in agentCreateCalls[0], false);
     assert.equal(workspaceArchiveCalls.length, 1);
     assert.deepEqual(deletedIds, ["agent_helper_test"]);
-    assert.deepEqual(lifecycleOrder, ["workspace.archive", "deleteHelper:agent_helper_test"]);
+    assert.deepEqual(lifecycleOrder, ["workspace.archive:wks_helper_test", "deleteHelper:agent_helper_test"]);
   });
 
-  it("archives workspace then hard-deletes helper when helper.run ends with non-idle status", async () => {
+  it("retires helper when helper.run ends with non-idle status", async () => {
     const { paseo, agentCreateCalls, workspaceArchiveCalls, lifecycleOrder } = createMockPaseo({
       runImpl: async () => ({ status: "failed", error: "Provider aborted" }),
     });
@@ -277,7 +552,7 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
     assert.equal("autoArchive" in agentCreateCalls[0], false);
     assert.equal(workspaceArchiveCalls.length, 1);
     assert.deepEqual(deletedIds, ["agent_helper_test"]);
-    assert.deepEqual(lifecycleOrder, ["workspace.archive", "deleteHelper:agent_helper_test"]);
+    assert.deepEqual(lifecycleOrder, ["workspace.archive:wks_helper_test", "deleteHelper:agent_helper_test"]);
   });
 
   it("archives workspace and skips deleteHelper when workspace.agents.create throws", async () => {
@@ -311,9 +586,9 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
   it("skips deleteHelper when workspace.archive returns an error", async () => {
     const { paseo, workspaceArchiveCalls } = createMockPaseo({
       runImpl: async () => ({ status: "idle", lastMessage: "OK reply" }),
-      archiveImpl: async () => ({
+      archiveImpl: async (wsId) => ({
         requestId: "req_1",
-        workspaceId: "wks_helper_test",
+        workspaceId: wsId,
         archivedAt: null,
         error: "Archive locked",
       }),
@@ -325,6 +600,7 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
       provider: "antigravity/gemini-4-neon",
       systemPrompt: "System prompt",
       prompt: "User prompt",
+      maxTurns: 1,
       deleteHelper: async (id) => {
         deletedIds.push(id);
       },
@@ -335,7 +611,7 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
     assert.deepEqual(deletedIds, []);
   });
 
-  it("does not fail helper result if deleteHelper throws", async () => {
+  it("does not fail helper result if deleteHelper throws on rotation", async () => {
     const { paseo, workspaceArchiveCalls } = createMockPaseo({
       runImpl: async () => ({ status: "idle", lastMessage: "OK reply" }),
     });
@@ -345,6 +621,7 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
       provider: "antigravity/gemini-4-neon",
       systemPrompt: "System prompt",
       prompt: "User prompt",
+      maxTurns: 1,
       deleteHelper: async () => {
         throw new Error("CLI unavailable");
       },
@@ -356,9 +633,25 @@ describe("runIsolatedPaseoHelper lifecycle & cleanup", () => {
 });
 
 describe("end-to-end paseo mode suggestion & optimize flows", () => {
-  it("generateAndAppendNextPrompts succeeds, passes lowest thinking, omits autoArchive, and archives workspace", async () => {
+  it("reuses pooled helper across generateAndAppendNextPrompts and optimizeUserPrompt, and cleans up on dispose", async () => {
     savePublicConfig({ mode: "paseo", paseoProvider: "same" });
-    const { paseo, agentCreateCalls, workspaceArchiveCalls, metadataUpdates } = createMockPaseo({});
+    let callNum = 0;
+    const { paseo, agentCreateCalls, workspaceArchiveCalls, metadataUpdates } = createMockPaseo({
+      runImpl: async () => {
+        callNum += 1;
+        if (callNum === 1) {
+          return {
+            status: "idle",
+            lastMessage: JSON.stringify({
+              suggestions: [
+                { label: "Run tests", prompt: "Run the test suite to verify the fix.", reason: "Confirm no regressions" },
+              ],
+            }),
+          };
+        }
+        return { status: "idle", lastMessage: "Optimized prompt text" };
+      },
+    });
 
     const res = await generateAndAppendNextPrompts({
       paseo,
@@ -374,8 +667,23 @@ describe("end-to-end paseo mode suggestion & optimize flows", () => {
     assert.equal(agentCreateCalls.length, 1);
     assert.equal("autoArchive" in agentCreateCalls[0], false);
     assert.equal((agentCreateCalls[0].config as Record<string, unknown>).thinkingOptionId, "low");
-    assert.equal(workspaceArchiveCalls.length, 1);
+    assert.equal(workspaceArchiveCalls.length, 0);
     assert.equal(metadataUpdates.length, 1);
+
+    // Second call (optimizeUserPrompt) reuses the exact same pooled helper
+    const optRes = await optimizeUserPrompt({
+      paseo,
+      agentId: "agent_source_1",
+      draft: "fix bug",
+    });
+    assert.equal(optRes.ok, true);
+    assert.equal(optRes.optimized, "Optimized prompt text");
+    assert.equal(agentCreateCalls.length, 1);
+    assert.equal(workspaceArchiveCalls.length, 0);
+
+    // Plugin teardown archives and hard-deletes via CLI
+    await disposeHelperPool();
+    assert.equal(workspaceArchiveCalls.length, 1);
     assert.equal(
       fs.readFileSync(cliDeleteLogPath, "utf8").trim(),
       `--home ${tmpHome} delete agent_helper_test`,
@@ -409,21 +717,8 @@ describe("end-to-end paseo mode suggestion & optimize flows", () => {
     );
   });
 
-  it("optimizeUserPrompt archives workspace on both success and failure without autoArchive", async () => {
+  it("optimizeUserPrompt cleans up helper immediately on failure without autoArchive", async () => {
     savePublicConfig({ mode: "paseo", paseoProvider: "same" });
-
-    const okMock = createMockPaseo({
-      runImpl: async () => ({ status: "idle", lastMessage: "Optimized prompt text" }),
-    });
-    const okRes = await optimizeUserPrompt({
-      paseo: okMock.paseo,
-      agentId: "agent_source_1",
-      draft: "fix bug",
-    });
-    assert.equal(okRes.ok, true);
-    assert.equal(okRes.optimized, "Optimized prompt text");
-    assert.equal("autoArchive" in okMock.agentCreateCalls[0], false);
-    assert.equal(okMock.workspaceArchiveCalls.length, 1);
 
     const errMock = createMockPaseo({
       runImpl: async () => {
@@ -442,16 +737,74 @@ describe("end-to-end paseo mode suggestion & optimize flows", () => {
   });
 });
 
-describe("credential binding & heuristic safety regressions", () => {
-  it("binds API keys per endpoint and limits OPENAI_API_KEY to https://api.openai.com", () => {
+describe("credential binding, transport security & heuristic regressions", () => {
+  it("binds API keys per endpoint, requires HTTPS for remote endpoints, and allows loopback HTTP", () => {
     process.env.OPENAI_API_KEY = "sk-openai-daemon-9999";
     assert.equal(getPublicConfig().hasApiKey, true);
     assert.equal(isOpenAiApiEndpoint("https://api.openai.com/v1"), true);
     assert.equal(isOpenAiApiEndpoint("http://api.openai.com/v1"), false);
     assert.equal(isLocalEndpoint("http://[::1]:11434/v1"), true);
 
+    assert.equal(normalizeApiBaseUrl("http://api.deepseek.com/v1"), "");
+    assert.equal(normalizeApiBaseUrl("http://example.com/v1"), "");
+    assert.equal(normalizeApiBaseUrl("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1");
+    assert.equal(normalizeApiBaseUrl("http://localhost:11434/v1/"), "http://localhost:11434/v1");
+    assert.equal(normalizeApiBaseUrl("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1");
+    assert.equal(normalizeApiBaseUrl("http://[::1]:11434/v1"), "http://[::1]:11434/v1");
+
+    assert.throws(
+      () => savePublicConfig({ apiBaseUrl: "http://api.deepseek.com/v1" }),
+      /remote endpoints must use https:\/\//,
+    );
+
     const ds = savePublicConfig({ apiBaseUrl: "https://api.deepseek.com/v1" });
     assert.equal(ds.hasApiKey, false);
+  });
+
+  it("rejects HTTP redirects on both suggestion and optimize chat-completions calls", async () => {
+    let targetHit = false;
+    const targetServer = http.createServer((_req, res) => {
+      targetHit = true;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ suggestions: [{ label: "Bad", prompt: "Bad" }] }) } }],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => targetServer.listen(0, "127.0.0.1", () => resolve()));
+    const targetPort = (targetServer.address() as { port: number }).port;
+
+    const redirectServer = http.createServer((_req, res) => {
+      res.writeHead(307, { Location: `http://127.0.0.1:${targetPort}/v1/chat/completions` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirectServer.listen(0, "127.0.0.1", () => resolve()));
+    const redirectPort = (redirectServer.address() as { port: number }).port;
+
+    try {
+      savePublicConfig({
+        mode: "llm",
+        apiBaseUrl: `http://127.0.0.1:${redirectPort}/v1`,
+        model: "qwen2.5:7b",
+      });
+
+      const suggestRes = await testLlmConnection();
+      assert.equal(suggestRes.ok, false);
+      assert.equal(targetHit, false);
+
+      const { paseo } = createMockPaseo({});
+      const optRes = await optimizeUserPrompt({
+        paseo,
+        agentId: "agent_source_1",
+        draft: "fix bug",
+      });
+      assert.equal(optRes.ok, false);
+      assert.equal(targetHit, false);
+    } finally {
+      redirectServer.close();
+      targetServer.close();
+    }
   });
 
   it("ignores domains and untracked directories in local heuristic suggestions", () => {

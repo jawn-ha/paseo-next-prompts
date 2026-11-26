@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   clearComposerSuggestions,
+  disposeHelperPool,
   generateAndAppendNextPrompts,
   getPublicConfig,
   isHelperAgent,
@@ -93,8 +94,9 @@ export default function contribute(server: PluginServerContext) {
     }),
   );
 
-  return () => {
+  return async () => {
     removeBeforeHook();
     removeAfterHook();
+    await disposeHelperPool();
   };
 }
