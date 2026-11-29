@@ -24,6 +24,14 @@ export const NextPromptsTimelineSchema = z.object({
 
 export type NextPromptsTimelineData = z.infer<typeof NextPromptsTimelineSchema>;
 
+export function formatSuggestionEngineLabel(
+  { engine, model }: Pick<NextPromptsTimelineData, "engine" | "model">,
+  localLabel: string,
+): string {
+  if (engine === "heuristic") return localLabel;
+  return `AI · ${model ?? (engine === "llm" ? "LLM" : "Paseo")}`;
+}
+
 export const NextPromptsModeSchema = z.enum(["heuristic", "paseo", "llm", "auto"]);
 export type NextPromptsMode = z.infer<typeof NextPromptsModeSchema>;
 

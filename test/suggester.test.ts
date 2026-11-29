@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { formatSuggestionEngineLabel, NextPromptsTimelineSchema } from "../shared/contracts";
 import {
   DEFAULT_HELPER_IDLE_TTL_MS,
   DEFAULT_HELPER_MAX_TURNS,
@@ -86,6 +87,7 @@ function createMockPaseo(options: {
   const runCalls: Array<{ agentId: string; prompt: string }> = [];
   const lifecycleOrder: string[] = [];
   const metadataUpdates: Array<Record<string, unknown>> = [];
+  const timelineItems: Array<{ data: unknown }> = [];
   let wsSeq = 0;
   let agentSeq = 0;
 
@@ -198,13 +200,16 @@ function createMockPaseo(options: {
               { turnId: "t-1", item: { type: "assistant_message", text: "Removed redundant autoArchive and verified logs." } },
             ],
           }),
-          append: async () => ({ seq: 1, epoch: "e1" }),
+          append: async (item: { data: unknown }) => {
+            timelineItems.push(item);
+            return { seq: 1, epoch: "e1" };
+          },
         },
       }),
     },
   } as unknown as PaseoServerApi;
 
-  return { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, runCalls, lifecycleOrder, metadataUpdates };
+  return { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, runCalls, lifecycleOrder, metadataUpdates, timelineItems };
 }
 
 describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
@@ -738,6 +743,33 @@ describe("end-to-end paseo mode suggestion & optimize flows", () => {
 });
 
 describe("credential binding, transport security & heuristic regressions", () => {
+  it("renders the OpenRouter model label for an automatic suggestion card", async (t) => {
+    const model = "baidu/ernie-5.5-flash-preview:free";
+    savePublicConfig({
+      mode: "auto",
+      displayMode: "timeline",
+      apiBaseUrl: "https://openrouter.ai/api/v1",
+      apiKey: "test-key",
+      model,
+    });
+    const mockFetch: typeof fetch = async (_url, init) => {
+      const request = JSON.parse(String(init?.body));
+      if (request.reasoning?.enabled !== false) {
+        return Response.json({ choices: [{ finish_reason: "length", message: { content: "" } }] });
+      }
+      const content = JSON.stringify({ suggestions: [{ label: "Run tests", prompt: "Run the test suite." }] });
+      return Response.json({ choices: [{ message: { content } }] });
+    };
+    const fetchMock = t.mock.method(globalThis, "fetch", mockFetch);
+    const { paseo, timelineItems } = createMockPaseo({});
+    await generateAndAppendNextPrompts({ paseo, agentId: "agent_source_1", turnId: "t-1" });
+    assert.equal(fetchMock.mock.callCount(), 1);
+    assert.equal(timelineItems.length, 1);
+    const card = NextPromptsTimelineSchema.parse(timelineItems[0].data);
+    assert.equal(card.turnId, "t-1");
+    assert.equal(formatSuggestionEngineLabel(card, "Local · Context"), `AI · ${model}`);
+  });
+
   it("binds API keys per endpoint, requires HTTPS for remote endpoints, and allows loopback HTTP", () => {
     process.env.OPENAI_API_KEY = "sk-openai-daemon-9999";
     assert.equal(getPublicConfig().hasApiKey, true);

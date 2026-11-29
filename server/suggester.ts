@@ -154,6 +154,13 @@ function buildChatCompletionsEndpoint(apiBaseUrl: string): string {
   return `${normalized}/chat/completions`;
 }
 
+function openRouterCompletionOptions(endpoint: string) {
+  // Reasoning can exhaust the completion budget before any answer is written.
+  return new URL(endpoint).origin === "https://openrouter.ai"
+    ? { reasoning: { enabled: false } }
+    : {};
+}
+
 function getConfigPath(): string {
   const paseoHome = process.env.PASEO_HOME || path.join(os.homedir(), ".paseo");
   return path.join(paseoHome, "next-prompts-config.json");
@@ -1291,6 +1298,7 @@ async function callLlmSuggestions(
       redirect: "error",
       body: JSON.stringify({
         model: cfg.model,
+        ...openRouterCompletionOptions(endpoint),
         temperature: previousPrompts.length > 0 ? 0.55 : 0.3,
         max_tokens: 600,
         messages: [
@@ -2129,6 +2137,7 @@ export async function generateAndAppendNextPrompts(params: {
 
   // 2. Direct tool-free OpenAI-compatible / Ollama LLM (fast, 1-2s)
   if (cfg.mode === "llm" || (cfg.mode === "auto" && canUseDirectLlm(cfg))) {
+    const startedAt = Date.now();
     try {
       const suggestions = await callLlmSuggestions(cfg, snap, lang, previousPrompts);
       if (generationSeqByAgent.get(params.agentId) !== mySeq) {
@@ -2155,7 +2164,19 @@ export async function generateAndAppendNextPrompts(params: {
           error: error instanceof Error ? error.message : String(error),
         };
       }
-      // In auto mode, fall back to local heuristic suggestions below
+      const message = error instanceof Error ? error.message : "";
+      const httpStatus = /^HTTP ([1-5]\d{2}):/.exec(message)?.[1];
+      let reason = "request_or_publish_error";
+      if (httpStatus) reason = `http_${httpStatus}`;
+      else if (error instanceof Error && error.name === "AbortError") reason = "timeout";
+      else if (message === "Empty response from LLM") reason = "empty_response";
+      else if (message === "LLM returned no valid suggestions") reason = "invalid_suggestions";
+      console.warn("[next-prompts] Falling back to local suggestions", JSON.stringify({
+        agentId: params.agentId,
+        turnId: resolvedTurnId,
+        elapsedMs: Date.now() - startedAt,
+        reason,
+      }));
     }
   }
 
@@ -2289,6 +2310,7 @@ async function callLlmOptimizePrompt(
       redirect: "error",
       body: JSON.stringify({
         model: cfg.model,
+        ...openRouterCompletionOptions(endpoint),
         temperature: 0.2,
         max_tokens: 600,
         messages: [

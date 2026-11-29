@@ -17,6 +17,7 @@ import {
   type NextPromptsTimelineData,
   NextPromptsTimelineSchema,
   SESSION_DISABLED_METADATA_KEY,
+  formatSuggestionEngineLabel,
   generateNextPromptsRpc,
   getNextPromptsConfigRpc,
   optimizePromptRpc,
@@ -206,11 +207,7 @@ function NextPromptsPopoverBody({
   };
 
   const engineLabel = parsed?.success
-    ? parsed.data.engine === "llm"
-      ? `AI · ${parsed.data.model ?? "LLM"}`
-      : parsed.data.engine === "paseo"
-        ? `AI · ${parsed.data.model ?? "Paseo"}`
-        : copy.engineLocal
+    ? formatSuggestionEngineLabel(parsed.data, copy.engineLocal)
     : "";
 
   return (
@@ -596,12 +593,7 @@ export function NextPromptsTimelineRenderer({
   };
 
   const { data } = item;
-  const badgeText =
-    data.engine === "llm"
-      ? `AI · ${data.model ?? "LLM"}`
-      : data.engine === "paseo"
-        ? `AI · ${data.model ?? "Paseo"}`
-        : copy.engineLocal;
+  const badgeText = formatSuggestionEngineLabel(data, copy.engineLocal);
 
   return (
     <View
