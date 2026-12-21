@@ -1737,11 +1737,16 @@ async function createPooledHelperEntry(params: {
   const helperDir = getHelperWorkdir();
   fs.mkdirSync(helperDir, { recursive: true });
 
+  const projectId = params.projectId?.trim() || null;
+  if (!projectId) {
+    throw new Error("Cannot create isolated Paseo helper workspace without a projectId");
+  }
+
   const workspace = (await params.paseo.workspaces.create({
     source: {
       kind: "directory",
       path: helperDir,
-      ...(params.projectId ? { projectId: params.projectId } : {}),
+      projectId,
     },
     background: true,
     title: "Next Prompts Helper",

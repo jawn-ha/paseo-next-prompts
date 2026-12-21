@@ -72,6 +72,8 @@ function createMockPaseo(options: {
   archiveImpl?: (workspaceId: string) => Promise<{ requestId: string; workspaceId: string; archivedAt: string | null; error: string | null }>;
   sourceProvider?: string;
   sourceModel?: string;
+  projectKey?: string | null;
+  refreshError?: Error;
   providers?: Array<{
     provider: string;
     enabled?: boolean;
@@ -169,19 +171,22 @@ function createMockPaseo(options: {
     },
     agents: {
       ref: (_agentId: string) => ({
-        refresh: async () => ({
-          agent: {
-            id: "agent_source_1",
-            status: "idle",
-            activeTurn: null,
-            pendingPermissions: [],
-            provider: sourceProvider,
-            model: sourceModel,
-            workspaceId: "wks_source_1",
-            cwd: tmpHome,
-          },
-          project: { projectKey: "prj_test" },
-        }),
+        refresh: async () => {
+          if (options.refreshError) throw options.refreshError;
+          return {
+            agent: {
+              id: "agent_source_1",
+              status: "idle",
+              activeTurn: null,
+              pendingPermissions: [],
+              provider: sourceProvider,
+              model: sourceModel,
+              workspaceId: "wks_source_1",
+              cwd: tmpHome,
+            },
+            ...(options.projectKey === null ? {} : { project: { projectKey: options.projectKey ?? "prj_test" } }),
+          };
+        },
         setMetadata: async (patch: Record<string, unknown>) => {
           metadataUpdates.push(patch);
         },
@@ -290,6 +295,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r1 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "P1",
       deleteHelper: async () => {},
@@ -297,6 +303,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r2 = await runIsolatedPaseoHelper({
       paseo,
       provider: "codex/gpt-5.4-mini",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "P2",
       deleteHelper: async () => {},
@@ -304,6 +311,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r3 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "P3",
       deleteHelper: async () => {},
@@ -330,6 +338,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r1 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Turn 1",
       maxTurns: 2,
@@ -341,6 +350,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r2 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Turn 2",
       maxTurns: 2,
@@ -353,6 +363,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r3 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Turn 3",
       maxTurns: 2,
@@ -376,6 +387,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "First",
       idleTtlMs: 60,
@@ -387,6 +399,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Refresh",
       idleTtlMs: 60,
@@ -405,6 +418,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r3 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "After TTL",
       idleTtlMs: 60,
@@ -436,6 +450,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
       runIsolatedPaseoHelper({
         paseo,
         provider: "antigravity/gemini-4-neon",
+        projectId: "prj_test",
         systemPrompt: "Sys",
         prompt: "REQ-1",
         deleteHelper: async () => {},
@@ -443,6 +458,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
       runIsolatedPaseoHelper({
         paseo,
         provider: "antigravity/gemini-4-neon",
+        projectId: "prj_test",
         systemPrompt: "Sys",
         prompt: "REQ-2",
         deleteHelper: async () => {},
@@ -476,6 +492,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r1 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Turn 1",
       deleteHelper,
@@ -485,6 +502,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const r2 = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "Sys",
       prompt: "Turn 2",
       deleteHelper,
@@ -510,6 +528,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
         runIsolatedPaseoHelper({
           paseo,
           provider: "antigravity/gemini-4-neon",
+          projectId: "prj_test",
           systemPrompt: "System prompt",
           prompt: "User prompt",
           deleteHelper: async (id) => {
@@ -538,6 +557,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
         runIsolatedPaseoHelper({
           paseo,
           provider: "antigravity/gemini-4-neon",
+          projectId: "prj_test",
           systemPrompt: "System prompt",
           prompt: "User prompt",
           deleteHelper: async (id) => {
@@ -568,6 +588,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
         runIsolatedPaseoHelper({
           paseo,
           provider: "antigravity/gemini-4-neon",
+          projectId: "prj_test",
           systemPrompt: "System prompt",
           prompt: "User prompt",
           deleteHelper: async (id) => {
@@ -598,6 +619,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const text = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "System prompt",
       prompt: "User prompt",
       maxTurns: 1,
@@ -619,6 +641,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     const text = await runIsolatedPaseoHelper({
       paseo,
       provider: "antigravity/gemini-4-neon",
+      projectId: "prj_test",
       systemPrompt: "System prompt",
       prompt: "User prompt",
       maxTurns: 1,
@@ -629,6 +652,27 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
 
     assert.equal(text, "OK reply");
     assert.equal(workspaceArchiveCalls.length, 1);
+  });
+
+  it("refuses to create a helper workspace when projectId is missing", async () => {
+    const { paseo, workspaceCreateCalls } = createMockPaseo({});
+
+    for (const missing of [undefined, null, "", "   "]) {
+      await assert.rejects(
+        () =>
+          runIsolatedPaseoHelper({
+            paseo,
+            provider: "antigravity/gemini-4-neon",
+            projectId: missing,
+            systemPrompt: "System prompt",
+            prompt: "User prompt",
+            deleteHelper: async () => {},
+          }),
+        /projectId/,
+      );
+    }
+
+    assert.equal(workspaceCreateCalls.length, 0);
   });
 });
 
@@ -734,6 +778,27 @@ describe("end-to-end paseo mode suggestion & optimize flows", () => {
     assert.match(errRes.error ?? "", /Optimize error/);
     assert.equal("autoArchive" in errMock.agentCreateCalls[0], false);
     assert.equal(errMock.workspaceArchiveCalls.length, 1);
+  });
+
+  it("skips creating a helper workspace when refresh fails and projectId is unavailable", async () => {
+    savePublicConfig({ mode: "paseo", paseoProvider: "antigravity/gemini-4-neon" });
+    const { paseo, workspaceCreateCalls } = createMockPaseo({
+      refreshError: new Error("agent refresh failed"),
+    });
+
+    const res = await generateAndAppendNextPrompts({
+      paseo,
+      agentId: "agent_source_1",
+      turnId: "t-1",
+      cwd: tmpHome,
+      provider: "antigravity/gemini-4-neon",
+      force: true,
+    });
+
+    assert.equal(res.ok, false);
+    assert.equal(res.engine, "paseo");
+    assert.match(res.error ?? "", /projectId/);
+    assert.equal(workspaceCreateCalls.length, 0);
   });
 });
 
