@@ -750,6 +750,8 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
   const [model, setModel] = useState("gpt-4o-mini");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [skipBackgroundAgents, setSkipBackgroundAgents] = useState(true);
+  const [helperIdleTtlMinutes, setHelperIdleTtlMinutes] = useState(3);
+  const [helperIdleTtlInput, setHelperIdleTtlInput] = useState("3");
 
   const { copy } = useNextPromptsCopy(language);
 
@@ -765,6 +767,8 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
     setApiBaseUrl(d.apiBaseUrl);
     setModel(d.model);
     setSkipBackgroundAgents(d.skipBackgroundAgents);
+    setHelperIdleTtlMinutes(d.helperIdleTtlMinutes);
+    setHelperIdleTtlInput(String(d.helperIdleTtlMinutes));
   }, [configQuery.data]);
 
   const saveMutation = useMutation({
@@ -781,6 +785,7 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
         apiKey: apiKeyInput.trim() || undefined,
         clearApiKey,
         skipBackgroundAgents,
+        helperIdleTtlMinutes,
       }),
     onSuccess() {
       setApiKeyInput("");
@@ -994,6 +999,59 @@ export function NextPromptsSettingsScreen({ theme, layout }: PluginSurfaceProps)
                 fontSize: 12,
               }}
             />
+
+            <View style={{ gap: 6, marginTop: 6 }}>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, fontWeight: "600" }}>
+                {copy.helperIdleTtlTitle}
+              </Text>
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
+                {copy.helperIdleTtlDesc}
+              </Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {[0, 1, 3, 10, 30].map((min) => (
+                  <Pressable
+                    key={min}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setHelperIdleTtlMinutes(min);
+                      setHelperIdleTtlInput(String(min));
+                    }}
+                    style={chipStyle(helperIdleTtlMinutes === min)}
+                  >
+                    <Text style={{ color: theme.colors.foreground, fontSize: 11.5 }}>
+                      {min === 0
+                        ? copy.helperIdleTtlImmediate
+                        : formatCopy(copy.helperIdleTtlMinutesUnit, { min })}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              <TextInput
+                value={helperIdleTtlInput}
+                onChangeText={(raw) => {
+                  const digits = raw.replace(/[^\d]/g, "");
+                  setHelperIdleTtlInput(digits);
+                  if (digits !== "") {
+                    const parsed = Math.min(120, Math.max(0, Number.parseInt(digits, 10)));
+                    if (Number.isFinite(parsed)) {
+                      setHelperIdleTtlMinutes(parsed);
+                    }
+                  }
+                }}
+                keyboardType="number-pad"
+                placeholder={copy.helperIdleTtlPlaceholder}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  backgroundColor: theme.colors.surface0,
+                  color: theme.colors.foreground,
+                  fontSize: 12,
+                }}
+              />
+            </View>
           </View>
         ) : null}
 

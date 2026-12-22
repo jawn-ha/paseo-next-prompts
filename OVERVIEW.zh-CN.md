@@ -7,7 +7,7 @@ Next Prompts 在 Agent 完成一轮回复后自动推荐可点击的下一步提
 ## 生成模式与配置
 
 - **本地上下文模式（默认）**：仅在守护进程本机运行规则分析，无需 API Key，不创建后台辅助 Agent，也不发起任何外部网络请求。
-- **复用 Paseo 订阅（可选 · 中立目录隔离）**：默认关闭，仅在 **Next Prompts** 设置页主动选择后启用，免额外 API Key。严格使用当前会话的源 Provider 或你明确指定的 Provider/模型，绝不静默回退给其他已启用的 Provider；会自动选择该模型支持的最低思考档位以加速，在插件私有空目录（`~/.paseo/plugin-data/paseo-next-prompts/helper-workdir`，不进入你的代码仓库）按 `(provider, model)` 复用温热辅助会话并按轮次上限或空闲超时自动轮换清理；在轮换、异常或插件停止时都会先归档临时 workspace，再调用本机 `paseo delete` CLI 清理辅助会话记录，不在已归档列表中残留卡片。
+- **复用 Paseo 订阅（可选 · 中立目录隔离）**：默认关闭，仅在 **Next Prompts** 设置页主动选择后启用，免额外 API Key。严格使用当前会话的源 Provider 或你明确指定的 Provider/模型，绝不静默回退给其他已启用的 Provider；会自动选择该模型支持的最低思考档位以加速，在隔离空白后台工作区（Paseo `>=0.20` 优先使用不挂载任何业务项目的托管空目录，旧版本自动回退至 `~/.paseo/plugin-data/paseo-next-prompts/helper-workdir`，不进入你的代码仓库）按 `(provider, model)` 复用温热辅助会话并按轮次上限或可配置空闲超时（默认 3 分钟，可设为 `0` 用完即删）自动清理；超时/异常或重启后会自动强制归档孤儿工作区，并调用本机 `paseo delete` CLI 清理辅助会话记录，不在已归档列表中残留卡片。
 - **LLM API 直连模式**：仅向你明确配置的 OpenAI 兼容接口（OpenAI、DeepSeek、OpenRouter、自定义端点或本地 Ollama）发起无工具 `/chat/completions` POST 请求。远程端点强制要求 `https://`，仅本机回环地址（`localhost`、`127.0.0.1`、`[::1]`）允许明文 `http://`；建议生成与提示词优化两次请求均显式拒绝 HTTP 重定向。每个已保存的 API Key 均与归一化后的端点 URL 严格绑定；守护进程环境变量 `OPENAI_API_KEY` 仅用于 `https://api.openai.com`，`PASEO_NEXT_PROMPTS_API_KEY` 仅在 `PASEO_NEXT_PROMPTS_API_BASE_URL` 与当前配置端点一致时生效。本机回环端点无需 API Key 即可使用。
 - **自动模式**：当前端点已配置 Key 或为本机回环端点时优先使用 LLM API 直连，否则自动回退至本地上下文模式。
 

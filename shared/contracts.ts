@@ -45,6 +45,7 @@ export const NextPromptsConfigPublicSchema = z.object({
   hasApiKey: z.boolean(),
   apiKeyPreview: z.string(),
   skipBackgroundAgents: z.boolean(),
+  helperIdleTtlMinutes: z.number().int().min(0).max(120),
 });
 
 export type NextPromptsConfigPublic = z.infer<typeof NextPromptsConfigPublicSchema>;
@@ -69,6 +70,7 @@ export const saveNextPromptsConfigRpc = defineRpc({
     apiKey: z.string().optional(),
     clearApiKey: z.boolean().optional(),
     skipBackgroundAgents: z.boolean().optional(),
+    helperIdleTtlMinutes: z.number().int().min(0).max(120).optional(),
   }),
   output: NextPromptsConfigPublicSchema,
 });

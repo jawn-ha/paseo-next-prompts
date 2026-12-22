@@ -10,6 +10,7 @@ import {
   savePublicConfig,
   setSessionAutoSuggestEnabled,
   shouldSkipBackground,
+  sweepOrphanedHelperWorkspaces,
   testLlmConnection,
 } from "./server/suggester";
 import {
@@ -26,6 +27,7 @@ export default function contribute(server: PluginServerContext) {
   const processedTurns = new Set<string>();
 
   const removeBeforeHook = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
+    void sweepOrphanedHelperWorkspaces(paseo).catch(() => {});
     if (isHelperAgent(agent)) return;
     if (isSessionDisabled(agent)) return;
     if (agent.background && shouldSkipBackground()) return;
@@ -33,6 +35,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   const removeAfterHook = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    void sweepOrphanedHelperWorkspaces(paseo).catch(() => {});
     if (isHelperAgent(agent)) return;
     if (isSessionDisabled(agent)) return;
     if (outcome.kind === "canceled") return;
@@ -47,22 +50,24 @@ export default function contribute(server: PluginServerContext) {
       if (first) processedTurns.delete(first);
     }
 
-    try {
-      await generateAndAppendNextPrompts({
-        paseo,
-        agentId: agent.id,
-        turnId,
-        cwd: agent.cwd,
-        provider: agent.provider,
-        workspaceId: agent.workspaceId,
-        turnFailed: outcome.kind === "failed",
-      });
-    } catch {
+    // Run asynchronously so slow providers never trigger Paseo's 30s hook RPC timeout
+    void generateAndAppendNextPrompts({
+      paseo,
+      agentId: agent.id,
+      turnId,
+      cwd: agent.cwd,
+      provider: agent.provider,
+      workspaceId: agent.workspaceId,
+      turnFailed: outcome.kind === "failed",
+    }).catch(() => {
       // Never disturb the user's turn on background suggestion failure
-    }
+    });
   });
 
-  server.handle(getNextPromptsConfigRpc, () => getPublicConfig());
+  server.handle(getNextPromptsConfigRpc, (_input, { paseo }) => {
+    void sweepOrphanedHelperWorkspaces(paseo).catch(() => {});
+    return getPublicConfig();
+  });
   server.handle(saveNextPromptsConfigRpc, (input) => savePublicConfig(input));
   server.handle(testNextPromptsLlmRpc, () => testLlmConnection());
   server.handle(generateNextPromptsRpc, (input, { paseo }) =>
