@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 - Reduced default pooled helper idle TTL from `30` minutes to `3` minutes, and tagged helper workspaces with plugin metadata (`paseo-next-prompts-helper`) for reliable orphan detection.
 - Made the `agent.turn.after` lifecycle hook fire-and-forget and raised the default helper run timeout from `35s` to `60s`, avoiding Paseo's `30s` hook RPC timeout errors on slower providers.
+- Streamlined `OVERVIEW.md` and `OVERVIEW.zh-CN.md` to focus on user-facing behavior, setup, and data/privacy disclosures rather than internal helper implementation details.
 
 ### Fixed
 - Fixed helper workspace leaks when a helper turn timed out or errored on Paseo `>=0.22.0`: retirement now calls `workspace.archive({ force: true })` (bypassing the running-agent archive warning block), falls back to interrupting/deleting the helper agent via `paseo delete` and retrying archive if needed, and falls back to `paseo workspace archive --force` on shutdown/IPC failures instead of silently swallowing archive errors.
