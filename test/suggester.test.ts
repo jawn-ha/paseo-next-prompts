@@ -291,7 +291,7 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     assert.deepEqual(deletedIds, ["agent_helper_test"]);
   });
 
-  it("reuses one warm helper per (provider, model) in a projectless managed directory and disposes cleanly", async () => {
+  it("reuses one warm helper per (provider, model) in the neutral helper directory and disposes cleanly", async () => {
     let callIdx = 0;
     const { paseo, workspaceCreateCalls, agentCreateCalls, workspaceArchiveCalls, runCalls, lifecycleOrder } = createMockPaseo({
       runImpl: async () => {
@@ -331,7 +331,9 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     assert.equal(second, "OK reply 2");
     assert.equal(workspaceCreateCalls.length, 1);
     assert.deepEqual(workspaceCreateCalls[0].source, {
-      kind: "managed_directory",
+      kind: "directory",
+      path: getHelperWorkdir(),
+      projectId: "prj_test",
     });
     assert.equal(workspaceCreateCalls[0].background, true);
     assert.deepEqual(workspaceCreateCalls[0].metadata, { [HELPER_METADATA_KEY]: true });
@@ -357,37 +359,6 @@ describe("runIsolatedPaseoHelper pooled lifecycle & cleanup", () => {
     assert.deepEqual(deletedIds, ["agent_helper_test"]);
     assert.deepEqual(lifecycleOrder, ["workspace.archive(force):wks_helper_test", "deleteHelper:agent_helper_test"]);
     assert.equal(getHelperPoolStats().length, 0);
-  });
-
-  it("falls back to neutral plugin directory when managed_directory is unsupported on older Paseo daemons", async () => {
-    const { paseo, workspaceCreateCalls } = createMockPaseo({
-      createWorkspaceImpl: (wsOpts) => {
-        const source = wsOpts.source as Record<string, unknown>;
-        if (source?.kind === "managed_directory") {
-          throw new Error("Unsupported source kind: managed_directory");
-        }
-      },
-      runImpl: async () => ({ status: "idle", lastMessage: "fallback ok" }),
-    });
-
-    const out = await runIsolatedPaseoHelper({
-      paseo,
-      provider: "antigravity/gemini-4-neon",
-      projectId: "prj_legacy",
-      systemPrompt: "Sys",
-      prompt: "P",
-      idleTtlMs: 0,
-      deleteHelper: async () => {},
-    });
-
-    assert.equal(out, "fallback ok");
-    assert.equal(workspaceCreateCalls.length, 2);
-    assert.deepEqual(workspaceCreateCalls[0].source, { kind: "managed_directory" });
-    assert.deepEqual(workspaceCreateCalls[1].source, {
-      kind: "directory",
-      path: getHelperWorkdir(),
-      projectId: "prj_legacy",
-    });
   });
 
   it("retires immediately after each turn when idleTtlMs is 0", async () => {

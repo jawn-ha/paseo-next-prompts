@@ -2037,30 +2037,22 @@ async function createHelperWorkspace(
   paseo: PaseoServerApi,
   projectId?: string | null,
 ): Promise<HelperWorkspaceHandle> {
-  // Prefer a Paseo-managed projectless background directory (Paseo >= 0.20) so the helper
-  // never attaches to a user's business project and its empty directory is auto-removed on archive.
-  try {
-    return (await paseo.workspaces.create({
-      source: { kind: "managed_directory" } as any,
-      background: true,
-      title: HELPER_WORKSPACE_TITLE,
-      metadata: { [HELPER_METADATA_KEY]: true },
-    })) as unknown as HelperWorkspaceHandle;
-  } catch {
-    // Fallback for older Paseo daemons (< 0.20) that do not support managed_directory
-    const helperDir = getHelperWorkdir();
-    fs.mkdirSync(helperDir, { recursive: true });
-    return (await paseo.workspaces.create({
-      source: {
-        kind: "directory",
-        path: helperDir,
-        ...(projectId ? { projectId } : {}),
-      },
-      background: true,
-      title: HELPER_WORKSPACE_TITLE,
-      metadata: { [HELPER_METADATA_KEY]: true },
-    })) as unknown as HelperWorkspaceHandle;
-  }
+  // Always use the plugin-owned neutral empty directory with `background: true`.
+  // Note: Paseo plugin hosts (<= 0.22.x) do not advertise `projectlessWorkspaces`, so
+  // `managed_directory` would create a workspace on the daemon and then reject the RPC
+  // response ("Projectless workspaces require a newer client"), leaking an orphan.
+  const helperDir = getHelperWorkdir();
+  fs.mkdirSync(helperDir, { recursive: true });
+  return (await paseo.workspaces.create({
+    source: {
+      kind: "directory",
+      path: helperDir,
+      ...(projectId ? { projectId } : {}),
+    },
+    background: true,
+    title: HELPER_WORKSPACE_TITLE,
+    metadata: { [HELPER_METADATA_KEY]: true },
+  })) as unknown as HelperWorkspaceHandle;
 }
 
 async function createPooledHelperEntry(params: {
